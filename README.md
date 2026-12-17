@@ -20,6 +20,7 @@ and question sets. It is plain HTML, CSS and JavaScript with no build step, serv
 | `sw.js`, `manifest.webmanifest`, `assets/icon*.png` | Offline support and home-screen install. See "Releasing" below. |
 | `tools/bump.js` | Gives the site a new release version. Run it before every deploy. |
 | `tools/check.js` | Validates the data files and the release (versions, file lists, script order, syntax). Run it before every deploy. |
+| `tests/` | Browser checks (Playwright, Chromium with touch emulation). Not loaded by the site. See "Tests" below. |
 
 ## Routes
 
@@ -135,6 +136,23 @@ What the service worker (`sw.js`) does with it:
 
 A phone that still holds a page from before versioning gets the missing script loaded by `app.js`,
 so the first visit after an upgrade works even on a weak connection.
+
+## Tests
+
+`node tests/run.js` drives the site in a phone-sized Chromium with touch input and prints one line per
+suite. It needs Playwright (`npm i -D playwright`, then `npx playwright install chromium`).
+
+| Suite | What it proves |
+| --- | --- |
+| `stage` | On seven screen sizes the play screen cannot scroll, fills the screen, and the keypad, display and action key stay on exactly the same pixels through a whole round. |
+| `touch` | Keys act on finger-down, drags do not scroll, two fingers both count, gap taps reach the nearer key, type-ahead works, vibration fires as set, mouse and keyboard work. |
+| `nav` | Back, Forward and reload restore scroll; tabs remember their screen; search; paused and resumed rounds; game addresses opened directly. |
+| `crawl` | Every screen reachable by links opens with content and no sideways overflow. |
+| `offline` | Service worker: what a release saves, offline use, a stalled network, files edited without a new version, a new release arriving. |
+
+`node tests/run.js --http` repeats the first four through a local server with the service worker
+active. `node tests/run.js nav` runs only the suites named. The checks run in Chromium only, so
+anything specific to iPhone Safari (its switch haptic, its toolbars) still needs a look on a phone.
 
 ## Republishing from the app
 
