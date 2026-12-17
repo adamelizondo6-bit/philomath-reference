@@ -1,19 +1,32 @@
 /* Philomath Reference — core app.
-   Router, side navigation, home / section / page / formula views, search, theme and the shared
-   progress store. The must-knows and practice areas live in practice.js and register their own
-   routes through window.PM. Everything is plain ES5 so it runs in older phone browsers. */
+   Router (history-aware, with its own scroll restoration), side navigation, home / section / page /
+   formula views, search, theme and the shared progress store. The game screen lives in play.js and
+   the must-knows and practice areas in practice.js; both register through window.PM.
+   Everything is plain ES5 so it runs in older phone browsers. */
 (function () {
 'use strict';
+
+var APP_VERSION = '2026-12-17.1'; // tools/bump.js keeps this, sw.js and the ?v= stamps in index.html in step
 
 var INDEX = JSON.parse(document.getElementById('search-index').textContent);
 var SECTIONS = JSON.parse(document.getElementById('sections-index').textContent);
 var REALMS = {
   num: { label: 'Math', cls: 'pg-num' },
-  lin: { label: 'Verbal · Reading', cls: 'pg-lin' },
-  log: { label: 'Verbal · Reasoning', cls: 'pg-log' }
+  lin: { label: 'Verbal \u00b7 Reading', cls: 'pg-lin' },
+  log: { label: 'Verbal \u00b7 Reasoning', cls: 'pg-log' }
 };
 var view = document.getElementById('view');
 var qbox = document.getElementById('q');
+var hback = document.getElementById('hback');
+if (!hback) { // a page saved by an older release has no back button yet
+  var bg0 = document.getElementById('burger');
+  if (bg0 && bg0.parentNode) {
+    hback = document.createElement('button');
+    hback.id = 'hback'; hback.className = 'hbtn hidden'; hback.type = 'button';
+    hback.setAttribute('aria-label', 'Back'); hback.textContent = '\u2039';
+    bg0.parentNode.insertBefore(hback, bg0.nextSibling);
+  }
+}
 
 /* ---------- tiny DOM helper: h('a.card', {href:'#/x'}, ['text', node]) ---------- */
 function h(sel, attrs, kids) {
@@ -84,7 +97,7 @@ function refreshThemeSeg() {
 function shuffle(a) { for (var i = a.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)); var t = a[i]; a[i] = a[j]; a[j] = t; } return a; }
 function rint(lo, hi) { return lo + Math.floor(Math.random() * (hi - lo + 1)); }
 function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
-function setTitle(t) { document.title = t ? t + ' · Philomath Reference' : 'Philomath Reference'; }
+function setTitle(t) { document.title = t ? t + ' \u00b7 Philomath Reference' : 'Philomath Reference'; }
 var toastTimer = null;
 function toast(msg) {
   var t = document.getElementById('toast'); if (!t) return;
@@ -93,7 +106,7 @@ function toast(msg) {
 }
 function stars(n, max) { // "★★☆"
   var s = h('span.stars-sm'); max = max || 3;
-  for (var i = 0; i < max; i++) s.appendChild(h(i < n ? 'span' : 'span.off', '★'));
+  for (var i = 0; i < max; i++) s.appendChild(h(i < n ? 'span' : 'span.off', '\u2605'));
   return s;
 }
 
@@ -113,106 +126,270 @@ var formulaCount = 0;
 for (var fi = 0; fi < INDEX.length; fi++) if (INDEX[fi].t !== 'p') formulaCount++;
 var pageCount = INDEX.length - formulaCount;
 
-/* ---------- router ---------- */
+/* ---------- router ----------
+   route(re, fn, opts) registers a view. opts.parent(args...) marks a play route: one that starts a
+   round the moment it renders. Reaching such a route by Back, Forward or a reload never starts a
+   new round. If the round (or its result page) that was left on that history entry is still in
+   memory it is shown again exactly as it was; otherwise the router steps past the entry or shows
+   its parent, the set-up page.
+   nav.type says how the current view was reached: load | push | replace | pop | tab | same | restore.
+   Every history entry is stamped with an index so Back/Forward can be told from a new visit and the
+   scroll position of each entry can be put back (browsers disagree on doing that themselves). */
 var routes = [];
-function route(re, fn) { routes.push({ re: re, fn: fn }); }
-function render() {
-  var hash = location.hash || '#/';
-  if (hash === '#') hash = '#/';
+function route(re, fn, opts) { routes.push({ re: re, fn: fn, parent: opts && opts.parent ? opts.parent : null }); }
+var nav = { type: 'load', restoring: false };
+var NAV_KEY = 'pmref.nav';
+var navMem = (function () { try { var s = JSON.parse(sessionStorage.getItem(NAV_KEY)); if (s && typeof s === 'object') return s; } catch (e) {} return {}; })();
+var seq = +navMem.seq || 0, positions = (navMem.pos && typeof navMem.pos === 'object') ? navMem.pos : {}, hashScroll = {};
+var stack = [], sp = -1, curIdx = null, curHash = null;
+var pendingReplace = false, pendingTab = false, searching = false, leaveFns = [];
+var kept = null; // { idx, node, title, resume, drop }: the round or result page that belongs to one history entry
+var TAB_ROOT = { ref: '#/', must: '#/must', prac: '#/practice' };
+var tabLast = { ref: '#/', must: '#/must', prac: '#/practice' };
+
+function manualScroll() { try { if ('scrollRestoration' in history) history.scrollRestoration = 'manual'; } catch (e) {} }
+function normHash() { var x = location.hash || '#/'; return x === '#' ? '#/' : x; }
+function pageY() { return Math.round(window.pageYOffset || document.documentElement.scrollTop || 0); }
+function isPlaying() { return document.body.classList.contains('playing'); }
+function tabOf(hash) { return hash.indexOf('#/must') === 0 ? 'must' : hash.indexOf('#/practice') === 0 ? 'prac' : 'ref'; }
+function stamp() {
+  var st = null; try { st = history.state; } catch (e) {}
+  if (st && typeof st.pmi === 'number') { if (st.pmi > seq) seq = st.pmi; return { idx: st.pmi, fresh: false }; }
+  seq++;
+  try { history.replaceState({ pmi: seq }, ''); } catch (e2) {}
+  manualScroll();
+  return { idx: seq, fresh: true };
+}
+function saveScroll() {
+  if (curIdx == null || searching || isPlaying()) return;
+  var y = pageY(); positions[curIdx] = y; hashScroll[curHash] = y;
+}
+var scrollQueued = false;
+window.addEventListener('scroll', function () {
+  if (scrollQueued) return; scrollQueued = true;
+  (window.requestAnimationFrame || window.setTimeout)(function () { scrollQueued = false; saveScroll(); });
+}, { passive: true });
+function persistNav() {
+  try {
+    var keys = Object.keys(positions).map(Number).sort(function (a, b) { return a - b; }).slice(-80), pos = {};
+    keys.forEach(function (k) { pos[k] = positions[k]; });
+    sessionStorage.setItem(NAV_KEY, JSON.stringify({ seq: seq, pos: pos }));
+  } catch (e) {}
+}
+window.addEventListener('pagehide', function () { saveScroll(); persistNav(); });
+document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') { saveScroll(); persistNav(); } });
+
+function onLeave(fn) { leaveFns.push(fn); }
+function runLeave(type) { var fns = leaveFns; leaveFns = []; for (var i = 0; i < fns.length; i++) { try { fns[i](type); } catch (e) {} } }
+/* keep(o) ties a paused round or a result page to the history entry now showing, so that coming
+   back to that entry shows it again. Only one is kept; the previous one is dropped for good. */
+function keep(o) {
+  if (kept && kept !== o && kept.drop) { try { kept.drop(); } catch (e) {} }
+  kept = o || null;
+  if (kept) kept.idx = curIdx;
+}
+function findRoute(hash) {
+  for (var i = 0; i < routes.length; i++) { var m = hash.match(routes[i].re); if (m) return { r: routes[i], args: m.slice(1) }; }
+  return null;
+}
+function replaceTo(hash) {
+  if (hash === normHash()) { rerender(); return; }
+  pendingReplace = true;
+  try { location.replace(hash); } catch (e) { pendingReplace = false; location.hash = hash; }
+}
+/* Leave a finished or abandoned round: go back to the entry that shows `hash` if there is one,
+   otherwise put `hash` in place of the round, so the round never lingers in the history. */
+function backTo(hash) {
+  if (hash === curHash && hash === normHash()) { rerender(); return; }
+  for (var i = sp - 1; i >= 0; i--) if (stack[i].h === hash) { history.go(i - sp); return; }
+  replaceTo(hash);
+}
+/* Quit a round: return to the screen you came from; with no history behind it, show `fallback`. */
+function leave(fallback) { if (sp > 0) history.back(); else replaceTo(fallback || '#/'); }
+function onHashChange() {
+  var hash = normHash(), e = stamp(), type = e.fresh ? 'push' : 'pop', prev = sp, dir = 0, at = -1, i;
+  if (pendingReplace) type = 'replace';
+  else if (pendingTab && e.fresh) type = 'tab';
+  pendingReplace = false; pendingTab = false;
+  if (type === 'pop') {
+    for (i = 0; i < stack.length; i++) if (stack[i].i === e.idx) { at = i; break; }
+    if (at >= 0) { sp = at; dir = at < prev ? -1 : 1; } else { stack = [{ i: e.idx, h: hash }]; sp = 0; dir = -1; }
+  } else if (type === 'replace') {
+    if (sp < 0) sp = 0;
+    stack[sp] = { i: e.idx, h: hash };
+  } else { stack = stack.slice(0, sp + 1); stack.push({ i: e.idx, h: hash }); sp = stack.length - 1; }
+  go(type, e.idx, dir);
+}
+function errorPage(err) {
+  return h('div.pg', [h('h1', 'Something went wrong'), h('p', 'This screen hit an error while loading. Going home and trying again usually fixes it.'), h('p.small.muted', String(err && err.message || err)), h('a.btn.primary', { href: '#/' }, 'Home')]);
+}
+function go(type, idx, dir, keepSearch) {
+  var hash = normHash(), f = findRoute(hash), saved, res, again = null;
+  if (!f) { replaceTo('#/'); return; }
+  if (f.r.parent && (type === 'pop' || type === 'load' || type === 'restore')) {
+    if (kept && kept.idx === idx && type !== 'load') again = kept;
+    else {
+      if (type === 'pop' && dir < 0 && sp > 0) { history.back(); return; }
+      if (type === 'pop' && dir > 0) { if (sp < stack.length - 1) history.forward(); else history.back(); return; }
+      replaceTo(f.r.parent.apply(null, f.args) || '#/'); return;
+    }
+  }
+  if (type !== 'same' && type !== 'restore') saveScroll();
+  runLeave(type);
+  saved = (type === 'pop' || type === 'load' || type === 'restore') ? positions[idx] : (type === 'tab' ? hashScroll[hash] : 0);
+  curIdx = idx; curHash = hash; searching = false;
+  nav.type = type; nav.restoring = !!(saved && saved > 0);
   document.body.classList.remove('nav-open');
-  closeSearch();
-  for (var i = 0; i < routes.length; i++) {
-    var m = hash.match(routes[i].re);
-    if (!m) continue;
-    var r;
-    try { r = routes[i].fn.apply(null, m.slice(1)); }
+  if (!keepSearch) closeSearch();
+  if (again) {
+    mount(again.node, again.title);
+    if (again.resume) { kept = null; again.resume(); } // a paused round is live again; a result page stays kept
+  } else {
+    if (f.r.parent) keep(null); // a fresh round replaces whatever was kept
+    try { res = f.r.fn.apply(null, f.args); }
     catch (err) {
       if (window.console) console.error(err);
-      mount(h('div.pg', [h('h1', 'Something went wrong'), h('p', 'This screen hit an error while loading. Going home and trying again usually fixes it.'), h('p.small.muted', String(err && err.message || err)), h('a.btn.primary', { href: '#/' }, 'Home')]), 'Error');
-      markActive(hash); window.scrollTo(0, 0); return;
+      runLeave(); nav.restoring = false;
+      mount(errorPage(err), 'Error');
     }
-    if (r === false) break;
-    markActive(hash);
-    if (r !== 'noscroll') window.scrollTo(0, 0);
-    return;
   }
-  location.replace('#/');
+  if (res === false) { replaceTo('#/'); return; }
+  markActive(hash);
+  if (!f.r.parent) tabLast[tabOf(hash)] = hash;
+  updateBack();
+  if (nav.restoring) window.scrollTo(0, saved); else if (res !== 'noscroll') window.scrollTo(0, 0);
 }
+function rerender() { go('same', curIdx, 0); }
 function mount(node, title) { clear(view); view.appendChild(node); setTitle(title); }
+function boot() {
+  if (!location.hash) { try { history.replaceState(history.state, '', '#/'); } catch (e) {} }
+  manualScroll();
+  var e = stamp();
+  stack = [{ i: e.idx, h: normHash() }]; sp = 0;
+  go('load', e.idx, 0);
+}
+
+/* Where "up" leads from a screen (used by the header back button when there is nothing to go back to). */
+function parentOf(hash) {
+  var m;
+  if ((m = hash.match(/^#\/(num|lin|log)\/([a-z0-9-]+)$/))) { var s = sectionOf(m[1], m[2]); return s ? '#/sec/' + m[1] + '/' + s.id : '#/'; }
+  if (/^#\/sec\//.test(hash) || /^#\/formulas/.test(hash) || hash === '#/about') return '#/';
+  if ((m = hash.match(/^#\/must\/(quiz|cards)\/([A-Z])$/))) return '#/must/g/' + m[2];
+  if (/^#\/must\/.+/.test(hash)) return '#/must';
+  if ((m = hash.match(/^#\/practice\/(drill|grid)\/([a-z0-9-]+)\/play$/))) return '#/practice/' + m[1] + '/' + m[2];
+  if (/^#\/practice\/.+/.test(hash)) return '#/practice';
+  return null;
+}
+function updateBack() { if (hback) hback.classList.toggle('hidden', !parentOf(curHash || '#/')); }
+if (hback) hback.addEventListener('click', function () {
+  if (searching) { endSearch(); return; }
+  if (sp > 0) history.back(); else { var p = parentOf(curHash || '#/'); if (p) location.hash = p; }
+});
 
 /* ---------- side navigation (built from the sections index) ---------- */
 function buildNav() {
-  var nav = clear(document.getElementById('side'));
-  nav.appendChild(h('div.side-top', [h('b', 'Philomath'), h('button.hbtn', { type: 'button', 'aria-label': 'Close menu', on: { click: closeNav } }, '✕')]));
-  nav.appendChild(h('a.top', { href: '#/' }, 'Home'));
-  nav.appendChild(h('a.top', { href: '#/must' }, '✓ Must-knows'));
-  nav.appendChild(h('a.top', { href: '#/practice' }, '▶ Practice'));
-  nav.appendChild(h('a.top', { href: '#/formulas' }, '★ Formula sheet'));
+  var navEl = clear(document.getElementById('side'));
+  navEl.appendChild(h('div.side-top', [h('b', 'Philomath'), h('button.hbtn', { type: 'button', 'aria-label': 'Close menu', on: { click: closeNav } }, '\u2715')]));
+  navEl.appendChild(h('a.top', { href: '#/' }, 'Home'));
+  navEl.appendChild(h('a.top', { href: '#/must' }, '\u2713 Must-knows'));
+  navEl.appendChild(h('a.top', { href: '#/practice' }, '\u25B6 Practice'));
+  navEl.appendChild(h('a.top', { href: '#/formulas' }, '\u2605 Formula sheet'));
   var realm = '';
   SECTIONS.forEach(function (s) {
-    if (s.realm !== realm) { realm = s.realm; nav.appendChild(h('div.realm-h', REALMS[realm].label)); }
-    var d = h('details', [h('summary', s.id + ' · ' + s.title), h('a.sec-all', { href: '#/sec/' + s.realm + '/' + s.id }, 'Section overview →')]);
+    if (s.realm !== realm) { realm = s.realm; navEl.appendChild(h('div.realm-h', REALMS[realm].label)); }
+    var d = h('details', [h('summary', s.id + ' \u00b7 ' + s.title), h('a.sec-all', { href: '#/sec/' + s.realm + '/' + s.id }, 'Section overview \u2192')]);
     s.pages.forEach(function (p) { d.appendChild(h('a', { href: '#/' + s.realm + '/' + p.id }, p.title)); });
-    nav.appendChild(d);
+    navEl.appendChild(d);
   });
-  nav.appendChild(h('div.side-foot', [h('div', 'Theme'), themeSeg(), h('div', { style: 'margin-top:8px' }, [h('a', { href: '#/about', style: 'padding:0;display:inline' }, 'About, install & progress')])]));
+  navEl.appendChild(h('div.side-foot', [h('div', 'Theme'), themeSeg(), h('div', { style: 'margin-top:8px' }, [h('a', { href: '#/about', style: 'padding:0;display:inline' }, 'About, install & settings')])]));
   refreshThemeSeg();
 }
 function closeNav() { document.body.classList.remove('nav-open'); }
 function markActive(hash) {
-  var links = document.querySelectorAll('nav#side a');
-  var openDetails = null;
-  for (var i = 0; i < links.length; i++) {
-    var a = links[i], on = a.getAttribute('href') === hash;
+  var links = document.querySelectorAll('nav#side a'), openDetails = null, any = false, i, a, on;
+  for (i = 0; i < links.length; i++) {
+    a = links[i]; on = a.getAttribute('href') === hash;
     a.classList.toggle('active', on);
-    if (on) openDetails = a.parentNode.tagName === 'DETAILS' ? a.parentNode : null;
+    if (on) { any = true; openDetails = a.parentNode.tagName === 'DETAILS' ? a.parentNode : null; }
+  }
+  if (!any) { // deeper screens light up the area they belong to
+    var area = hash.indexOf('#/formulas') === 0 ? '#/formulas' : hash.indexOf('#/must') === 0 ? '#/must' : hash.indexOf('#/practice') === 0 ? '#/practice' : null;
+    if (area) for (i = 0; i < links.length; i++) if (links[i].getAttribute('href') === area) links[i].classList.add('active');
   }
   var ds = document.querySelectorAll('nav#side details');
-  for (var j = 0; j < ds.length; j++) ds[j].open = ds[j] === openDetails;
-  var tab = hash.indexOf('#/must') === 0 ? 'must' : hash.indexOf('#/practice') === 0 ? 'prac' : 'ref';
-  var tabs = document.querySelectorAll('#tabbar a');
-  for (var k = 0; k < tabs.length; k++) tabs[k].classList.toggle('active', tabs[k].getAttribute('data-tab') === tab);
+  for (i = 0; i < ds.length; i++) ds[i].open = ds[i] === openDetails;
+  var tab = tabOf(hash), tabs = document.querySelectorAll('#tabbar a');
+  for (i = 0; i < tabs.length; i++) tabs[i].classList.toggle('active', tabs[i].getAttribute('data-tab') === tab);
 }
 
 /* ---------- search ---------- */
 var searchers = [];
-function openSearch() { document.body.classList.add('search-open'); qbox.focus(); }
-function closeSearch() { document.body.classList.remove('search-open'); qbox.value = ''; }
+function openSearch() { document.body.classList.add('search-open'); try { qbox.focus(); } catch (e) {} }
+function closeSearch() {
+  document.body.classList.remove('search-open');
+  if (qbox.value) qbox.value = '';
+  if (document.activeElement === qbox) qbox.blur();
+}
+function endSearch() { var was = searching; closeSearch(); if (was) go('restore', curIdx, 0); }
 function hit(href, title, sub) { return h('a.rhit', { href: href }, [h('b', title), h('small', sub)]); }
 function runSearch() {
   var q = qbox.value.trim().toLowerCase();
-  if (!q) { render(); return; }
-  clear(view);
+  if (!q) { if (searching) go('restore', curIdx, 0, true); return; } // box emptied: show the page again, keep the box open
+  if (!searching) { saveScroll(); runLeave(); searching = true; }
   var pg = h('div.pg', [h('h1', 'Search')]);
   var n = 0, i, e;
   for (i = 0; i < INDEX.length && n < 40; i++) {
     e = INDEX[i];
     if (e.t === 'p') {
-      if ((e.title + ' ' + e.kw + ' ' + e.section).toLowerCase().indexOf(q) >= 0) { pg.appendChild(hit('#/' + e.realm + '/' + e.id, e.title, e.rlabel + ' · ' + e.section)); n++; }
+      if ((e.title + ' ' + e.kw + ' ' + e.section).toLowerCase().indexOf(q) >= 0) { pg.appendChild(hit('#/' + e.realm + '/' + e.id, e.title, e.rlabel + ' \u00b7 ' + e.section)); n++; }
     } else if ((e.name + ' ' + e.formula + ' ' + e.use).toLowerCase().indexOf(q) >= 0) { pg.appendChild(hit('#/formulas/' + e.slug, e.name, e.formula)); n++; }
   }
   for (i = 0; i < searchers.length && n < 60; i++) {
     var extra = searchers[i](q) || [];
     for (var j = 0; j < extra.length && n < 60; j++) { pg.appendChild(hit(extra[j].href, extra[j].title, extra[j].sub)); n++; }
   }
-  if (!n) pg.appendChild(h('div.empty', 'Nothing matches “' + qbox.value.trim() + '”.'));
-  view.appendChild(pg);
-  setTitle('Search');
+  if (!n) pg.appendChild(h('div.none', 'Nothing matches \u201c' + qbox.value.trim() + '\u201d.'));
+  mount(pg, 'Search');
+  window.scrollTo(0, 0);
 }
 qbox.addEventListener('input', runSearch);
-qbox.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') { closeSearch(); render(); } });
+qbox.addEventListener('keydown', function (ev) {
+  if (ev.key === 'Escape') { endSearch(); }
+  else if (ev.key === 'Enter') { var first = view.querySelector('.rhit'); if (searching && first) { ev.preventDefault(); first.click(); } }
+});
 document.getElementById('sbtn').addEventListener('click', openSearch);
-document.getElementById('qclear').addEventListener('click', function () { closeSearch(); render(); });
+document.getElementById('qclear').addEventListener('click', endSearch);
 document.getElementById('burger').addEventListener('click', function () { document.body.classList.toggle('nav-open'); });
-document.getElementById('backdrop').addEventListener('click', closeNav);
-// A click on a link to the page already showing (e.g. from search results) must still re-render.
+var backdrop = document.getElementById('backdrop');
+backdrop.addEventListener('click', closeNav);
+backdrop.addEventListener('touchmove', function (ev) { if (ev.cancelable) ev.preventDefault(); }, { passive: false });
+document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && document.body.classList.contains('nav-open')) closeNav(); });
+document.addEventListener('touchstart', function () {}, { passive: true }); // lets :active pressed styles show on iOS
+
+/* Bottom tabs behave like an app's: a tab returns to where you last were in it; tapping the tab you
+   are already in goes to its first screen. */
+var tabbar = document.getElementById('tabbar');
+if (tabbar) tabbar.addEventListener('click', function (ev) {
+  var a = ev.target.closest ? ev.target.closest('a[data-tab]') : null; if (!a) return;
+  ev.preventDefault();
+  var tab = a.getAttribute('data-tab'), here = tabOf(curHash || '#/');
+  var target = (here === tab && !searching) ? TAB_ROOT[tab] : (tabLast[tab] || TAB_ROOT[tab]);
+  if (target === normHash()) { if (searching) endSearch(); else rerender(); return; }
+  pendingTab = here !== tab;
+  location.hash = target;
+});
+/* Links: data-back links leave a round without stacking history; a link to the screen already
+   showing (for example from search results) still has to re-render. */
 document.addEventListener('click', function (ev) {
-  var a = ev.target.closest ? ev.target.closest('a[href^="#/"]') : null;
-  if (a && a.getAttribute('href') === (location.hash || '#/')) { ev.preventDefault(); render(); }
+  if (ev.defaultPrevented || ev.button || ev.metaKey || ev.ctrlKey || ev.shiftKey) return;
+  var a = ev.target.closest ? ev.target.closest('a[href^="#/"]') : null; if (!a) return;
+  var href = a.getAttribute('href');
+  if (a.hasAttribute('data-back')) { ev.preventDefault(); backTo(href); return; }
+  if (href === normHash()) { ev.preventDefault(); rerender(); }
 });
 
 /* ---------- views: home ---------- */
-var ext = {}; // hooks filled in by practice.js: homeMust(), homePractice(), related(realm, section, pageId), counts()
+var ext = {}; // hooks filled in by practice.js / play.js: homeMust(), homePractice(), related(), counts(), aboutPrefs()
 function featCard(href, icon, title, sub) {
   return h('a.card.feat', { href: href }, [h('span.big', icon), h('b', title), h('span', sub)]);
 }
@@ -220,13 +397,13 @@ route(/^#\/$/, function () {
   var c = ext.counts ? ext.counts() : {};
   var pg = h('div.pg', [
     h('h1', 'Philomath Reference'),
-    h('div.muted', pageCount + ' pages · ' + formulaCount + ' formulas' + (c.must ? ' · ' + c.must + ' must-knows' : '') + (c.questions ? ' · ' + c.questions + ' practice questions' : '')),
-    h('button.hsearch', { type: 'button', on: { click: openSearch } }, ['🔍', h('span', 'Search pages, formulas & must-knows')])
+    h('div.muted', pageCount + ' pages \u00b7 ' + formulaCount + ' formulas' + (c.must ? ' \u00b7 ' + c.must + ' must-knows' : '') + (c.questions ? ' \u00b7 ' + c.questions + ' practice questions' : '')),
+    h('button.hsearch', { type: 'button', on: { click: openSearch } }, ['\uD83D\uDD0D', h('span', 'Search pages, formulas & must-knows')])
   ]);
   var feats = h('div.cards');
-  feats.appendChild(featCard('#/must', '✓', 'Must-knows', ext.homeMust ? ext.homeMust() : 'The facts and rules to have cold on test day'));
-  feats.appendChild(featCard('#/practice', '▶', 'Practice', ext.homePractice ? ext.homePractice() : 'Speed drills and GMAT-style question sets'));
-  feats.appendChild(featCard('#/formulas', '★', 'Formula sheet', 'Every formula, what it is for, and where it lives'));
+  feats.appendChild(featCard('#/must', '\u2713', 'Must-knows', ext.homeMust ? ext.homeMust() : 'The facts and rules to have cold on test day'));
+  feats.appendChild(featCard('#/practice', '\u25B6', 'Practice', ext.homePractice ? ext.homePractice() : 'Speed drills and GMAT-style question sets'));
+  feats.appendChild(featCard('#/formulas', '\u2605', 'Formula sheet', 'Every formula, what it is for, and where it lives'));
   pg.appendChild(feats);
   var recent = (Array.isArray(store.recent) ? store.recent : []).filter(function (k) { var m = k.match(/^(num|lin|log)\/([a-z0-9-]+)$/); return m && document.getElementById('tpl-' + m[1] + '-' + m[2]); });
   if (recent.length || store.lastPlay) {
@@ -239,7 +416,7 @@ route(/^#\/$/, function () {
   var realm = '', cards = null;
   SECTIONS.forEach(function (s) {
     if (s.realm !== realm) { realm = s.realm; pg.appendChild(h('div.fsec', REALMS[realm].label)); cards = h('div.cards'); pg.appendChild(cards); }
-    cards.appendChild(h('a.card', { href: '#/sec/' + s.realm + '/' + s.id }, [h('b', s.id + ' · ' + s.title), h('span', s.pages.length + ' pages')]));
+    cards.appendChild(h('a.card', { href: '#/sec/' + s.realm + '/' + s.id }, [h('b', s.id + ' \u00b7 ' + s.title), h('span', s.pages.length + ' pages')]));
   });
   mount(pg, '');
 });
@@ -248,7 +425,7 @@ route(/^#\/$/, function () {
 route(/^#\/sec\/(num|lin|log)\/([^/]+)$/, function (realm, id) {
   var s = sectionById[realm + '/' + decodeURIComponent(id)];
   if (!s) return false;
-  var pg = h('div.pg.' + REALMS[realm].cls, [h('div.crumb', s.rlabel), h('h1', s.id + ' · ' + s.title)]);
+  var pg = h('div.pg.' + REALMS[realm].cls, [h('div.crumb', [h('a', { href: '#/' }, 'Home'), ' \u00b7 ' + s.rlabel]), h('h1', s.id + ' \u00b7 ' + s.title)]);
   if (s.intro) pg.appendChild(h('p.intro', s.intro));
   pg.appendChild(h('div.fsec', s.pages.length + ' page' + (s.pages.length === 1 ? '' : 's') + ' in this section'));
   var cards = h('div.cards');
@@ -257,7 +434,7 @@ route(/^#\/sec\/(num|lin|log)\/([^/]+)$/, function (realm, id) {
   });
   pg.appendChild(cards);
   if (ext.related) { var r = ext.related(realm, s, null); if (r) pg.appendChild(r); }
-  mount(pg, s.id + ' · ' + s.title);
+  mount(pg, s.id + ' \u00b7 ' + s.title);
 });
 
 /* ---------- views: content page (templates exported from the app) ---------- */
@@ -308,58 +485,87 @@ route(/^#\/formulas(?:\/([a-z0-9-]+))?$/, function (slug) {
   if (slug) {
     var row = document.getElementById('f-' + slug);
     if (row) {
-      setTimeout(function () { row.scrollIntoView({ block: 'center' }); }, 0);
+      if (!nav.restoring) setTimeout(function () { row.scrollIntoView({ block: 'center' }); }, 0);
       row.classList.add('flash');
       setTimeout(function () { row.classList.remove('flash'); }, 1700);
-      markActive('#/formulas');
       return 'noscroll';
     }
   }
 });
 
-/* ---------- views: about / progress ---------- */
+/* ---------- views: about / settings / progress ---------- */
 route(/^#\/about$/, function () {
-  var pg = h('div.pg', [h('h1', 'About')]);
+  var pg = h('div.pg', [h('div.crumb', [h('a', { href: '#/' }, 'Home')]), h('h1', 'About & settings')]);
   pg.appendChild(h('p', 'Philomath Reference is a single-page study site for the GMAT: ' + pageCount + ' reference pages exported from the Philomath app, a formula sheet, a must-know list you can test yourself on, and practice drills and question sets.'));
   pg.appendChild(h('div.fsec', 'Install on your phone'));
   var ib = ext.installButton ? ext.installButton() : null; if (ib) pg.appendChild(ib);
-  pg.appendChild(h('p', 'iPhone: open this site in Safari, tap Share, then “Add to Home Screen”. Android: open in Chrome, tap the menu, then “Add to Home screen” or “Install app”. Once it has loaded one time it keeps working without a connection.'));
+  pg.appendChild(h('p', 'iPhone: open this site in Safari, tap Share, then \u201cAdd to Home Screen\u201d. Android: open in Chrome, tap the menu, then \u201cAdd to Home screen\u201d or \u201cInstall app\u201d. Once it has loaded one time it keeps working without a connection.'));
   pg.appendChild(h('div.fsec', 'Theme'));
   pg.appendChild(themeSeg());
+  var kp = ext.aboutPrefs ? ext.aboutPrefs() : null;
+  if (kp) { pg.appendChild(h('div.fsec', 'Keypad')); pg.appendChild(kp); }
   pg.appendChild(h('div.fsec', 'Progress'));
   var info = ext.progressSummary ? ext.progressSummary() : 'Progress is saved on this device only.';
   pg.appendChild(h('p', info));
   pg.appendChild(h('button.btn', { type: 'button', on: { click: function () {
     if (!window.confirm('Reset all practice and must-know progress on this device?')) return;
-    var theme = store.theme; for (var k in store) if (store.hasOwnProperty(k)) delete store[k];
-    if (theme) store.theme = theme; save(); toast('Progress reset'); render();
+    var theme = store.theme, keypad = store.keypad; for (var k in store) if (store.hasOwnProperty(k)) delete store[k];
+    if (theme) store.theme = theme; if (keypad) store.keypad = keypad; save(); toast('Progress reset'); rerender();
   } } }, 'Reset progress'));
+  pg.appendChild(h('p.small.muted', { style: 'margin-top:22px' }, 'Version ' + APP_VERSION));
   mount(pg, 'About');
   refreshThemeSeg();
 });
 
 /* ---------- boot ---------- */
 window.PM = {
-  h: h, append: append, clear: clear, route: route, render: render, view: view, mount: mount,
+  h: h, append: append, clear: clear, route: route, render: rerender, view: view, mount: mount,
   store: store, save: save, bucket: bucket, SECTIONS: SECTIONS, INDEX: INDEX, REALMS: REALMS,
   sectionOf: sectionOf, sectionById: sectionById, titleOf: titleOf, setTitle: setTitle, toast: toast,
-  shuffle: shuffle, rint: rint, pick: pick, stars: stars, searchers: searchers, ext: ext, counts: { pages: pageCount, formulas: formulaCount }
+  shuffle: shuffle, rint: rint, pick: pick, stars: stars, searchers: searchers, ext: ext,
+  nav: nav, onLeave: onLeave, keep: keep, backTo: backTo, replaceTo: replaceTo, leave: leave, version: APP_VERSION,
+  counts: { pages: pageCount, formulas: formulaCount }
 };
 applyTheme();
 buildNav();
-window.addEventListener('hashchange', render);
-document.addEventListener('DOMContentLoaded', render);
+window.addEventListener('hashchange', onHashChange);
+/* A page saved by an older release does not list play.js. Fetch what is missing before the first
+   screen is drawn, so everything works until the current page arrives. */
+function addScript(name, done) {
+  var s = document.createElement('script');
+  s.src = 'assets/' + name + '?v=' + APP_VERSION;
+  s.onload = s.onerror = function () { s.onload = s.onerror = null; done(); };
+  document.head.appendChild(s);
+}
+function start() {
+  if (window.PM.play) boot();
+  else addScript('play.js', function () { addScript('practice.js', boot); });
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
+
+/* ---------- updates, offline, install ---------- */
+function verNum(v) { var m = /^(\d+)-(\d+)-(\d+)\.(\d+)$/.exec(v || ''); return m ? ((+m[1] * 10000 + +m[2] * 100 + +m[3]) * 1000 + +m[4]) : 0; }
 function showUpdateBar() {
   if (document.getElementById('updbar')) return;
   var bar = h('div.updbar', { id: 'updbar' }, ['A new version is ready.', h('button', { type: 'button', on: { click: function () { location.reload(); } } }, 'Reload')]);
   document.body.appendChild(bar);
 }
 if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+  // The worker says which version it serves; the bar appears only when this page is older than that.
+  navigator.serviceWorker.addEventListener('message', function (ev) {
+    var d = ev.data || {};
+    if (d.type === 'pm-version' && verNum(d.v) > verNum(APP_VERSION)) showUpdateBar();
+  });
   window.addEventListener('load', function () {
     navigator.serviceWorker.register('sw.js').then(function (reg) {
-      reg.addEventListener('updatefound', function () {
-        var nw = reg.installing; if (!nw) return;
-        nw.addEventListener('statechange', function () { if (nw.state === 'installed' && navigator.serviceWorker.controller) showUpdateBar(); });
+      function ask(w) { try { if (w) w.postMessage({ type: 'pm-version?' }); } catch (e) {} }
+      ask(reg.active);
+      var lastCheck = Date.now();
+      document.addEventListener('visibilitychange', function () { // a home-screen app can stay open for days
+        if (document.visibilityState !== 'visible' || Date.now() - lastCheck < 10 * 60 * 1000) return;
+        lastCheck = Date.now();
+        try { reg.update(); } catch (e) {}
+        ask(reg.active);
       });
     }).catch(function () {});
   });

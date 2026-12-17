@@ -1,13 +1,20 @@
 /* Philomath Reference — must-knows and practice.
-   Registers the #/must and #/practice routes, the drill settings pages, the shared round player
-   (multiple choice and typed answers), the grid games, and the progress hooks used elsewhere. */
+   Registers the #/must and #/practice routes: the must-know hub, groups, cards and quizzes, the
+   practice hub, the set-up page of every drill and grid game, and the question sets. The game
+   screen itself (stage, keypad, rounds, grids, flashcards) lives in play.js. */
 (function () {
 'use strict';
 var P = window.PM, h = P.h, store = P.store, save = P.save, shuffle = P.shuffle;
+if (!P.play) {
+  // The page was saved by an older release and does not list play.js. A current app.js loads it and
+  // then runs this file again; an old app.js cannot, so ask for the current page instead, once.
+  if (!P.version) { try { if (!sessionStorage.getItem('pmref.shell')) { sessionStorage.setItem('pmref.shell', '1'); location.reload(); } } catch (e) {} }
+  return;
+}
+var X = P.play, mmss = X.mmss, starsFor = X.starsFor, parseNumber = X.parseNumber;
 var MK = window.MUSTKNOWS || { groups: [], items: [] };
 var DR = window.DRILLS || [], GR = window.GRIDS || [], U = window.DRILL_UTIL;
 var SETS = (window.QBANK && window.QBANK.sets) || [];
-var LETTERS = 'ABCDE';
 var DS_CHOICES = [
   'Statement (1) ALONE is sufficient, but statement (2) alone is not.',
   'Statement (2) ALONE is sufficient, but statement (1) alone is not.',
@@ -19,7 +26,6 @@ var KIND = { ps: 'Problem solving', ds: 'Data sufficiency', cr: 'Critical reason
 var REALM_GROUP = { lin: 'R', log: 'V' };
 
 /* ---------- progress helpers ---------- */
-function starsFor(c, t) { var p = t ? c / t : 0; return p >= 0.9 ? 3 : p >= 0.7 ? 2 : p >= 0.5 ? 1 : 0; }
 function recordRound(bucket, id, correct, total, byCount) {
   var b = P.bucket(bucket), r = b[id] || { best: 0, total: total, stars: 0, plays: 0 };
   r.plays++; r.last = Date.now();
@@ -46,12 +52,23 @@ function stats(items) {
 }
 function isWeak(i) { var r = mustRec(i.id); return !!(r && r.seen && r.box <= 1); }
 function weakFirst(items) { return shuffle(items.slice()).sort(function (a, b) { return boxOf(a.id) - boxOf(b.id); }); }
+/* "weak" never comes back empty: weak items first, then unseen ones, then the ones still being
+   learned, and when everything is known, the items that were reviewed longest ago. */
 function scopeItems(scope) {
   if (scope === 'all') return MK.items.slice();
-  if (scope === 'weak') { var w = MK.items.filter(isWeak); return w.length >= 4 ? w : w.concat(MK.items.filter(function (i) { return !isWeak(i) && !mustRec(i.id); })); }
-  return groupItems(scope);
+  if (scope !== 'weak') return groupItems(scope);
+  var w = MK.items.filter(isWeak);
+  if (w.length >= 4) return w;
+  w = w.concat(MK.items.filter(function (i) { var r = mustRec(i.id); return !r || !r.seen; }));
+  if (w.length >= 4) return w;
+  w = w.concat(MK.items.filter(function (i) { var r = mustRec(i.id); return !!(r && r.seen && r.box === 2); }));
+  if (w.length >= 4) return w;
+  var known = MK.items.filter(function (i) { var r = mustRec(i.id); return !!(r && r.seen && r.box >= 3); });
+  known.sort(function (a, b) { return (mustRec(a.id).last || 0) - (mustRec(b.id).last || 0); });
+  return w.concat(known.slice(0, 24));
 }
 function scopeTitle(scope) { if (scope === 'all') return 'All must-knows'; if (scope === 'weak') return 'Weak spots'; var g = groupOf(scope); return g ? g.title : 'Must-knows'; }
+function mustParent(scope) { return /^[A-Z]$/.test(scope) && groupOf(scope) ? '#/must/g/' + scope : '#/must'; }
 function setById(id) { for (var i = 0; i < SETS.length; i++) if (SETS[i].id === id) return SETS[i]; return null; }
 function drillById(id) { for (var i = 0; i < DR.length; i++) if (DR[i].id === id) return DR[i]; return null; }
 function gridById(id) { for (var i = 0; i < GR.length; i++) if (GR[i].id === id) return GR[i]; return null; }
@@ -63,23 +80,7 @@ function allQuestions(filter) {
 function toItem(set, q) {
   return { id: q.id, set: set.id, kind: set.kind, q: q.q, p: q.p || null, c: q.c || (set.kind === 'ds' ? DS_CHOICES : []), a: q.a, e: q.e || '', l: q.l || null, big: false };
 }
-function mmss(s) { var m = Math.floor(s / 60), r = s % 60; return m + ':' + (r < 10 ? '0' : '') + r; }
-function linkTitle(l) {
-  var m = l && l.match(/^#\/(num|lin|log)\/([a-z0-9-]+)$/);
-  if (m) return P.titleOf(m[1], m[2]);
-  if (l && l.indexOf('#/formulas') === 0) return 'Formula sheet';
-  return 'reference';
-}
-function starsBig(n) { var s = h('div.stars'); for (var i = 0; i < 3; i++) s.appendChild(h(i < n ? 'span' : 'span.off', '★')); return s; }
 function bar(frac) { return h('div.bar', h('i', { style: 'width:' + Math.round(Math.max(0, Math.min(1, frac)) * 100) + '%' })); }
-function parseNumber(str) {
-  var s = String(str).replace(/[,\s$%]/g, '').replace(/[−–]/g, '-');
-  if (!s) return null;
-  var m = s.match(/^(-?)(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?)$/), v;
-  if (m) v = (m[1] ? -1 : 1) * parseFloat(m[2]) / parseFloat(m[3]); else { if (!/^-?\d*\.?\d+$/.test(s)) return null; v = parseFloat(s); }
-  return isFinite(v) ? v : null;
-}
-function typedOk(v, it) { var tol = Math.max(it.tol || 0, 1e-9 * Math.max(1, Math.abs(it.ans))); return Math.abs(v - it.ans) <= tol + 1e-12; }
 
 /* ---------- drill settings ---------- */
 function settingsFor(def) {
@@ -137,6 +138,8 @@ function settingsPage(def, playHref, note) {
     paint();
     row.appendChild(chips); pg.appendChild(row);
   });
+  pg.appendChild(h('div.fsec', 'Keypad & feel'));
+  pg.appendChild(X.prefsBlock());
   pg.appendChild(h('div.startbar', h('a.btn.primary.block', { href: playHref }, 'Start')));
   P.mount(pg, def.title);
 }
@@ -146,24 +149,35 @@ function fromRaw(raw, s) {
   if (raw.kind === 'num') {
     var bigN = !!raw.big && raw.q.length <= 30;
     if (s.mode === 'choice') { var m = U.toChoice(raw); return { q: m.q, c: m.choices, a: m.ans, e: m.exp, big: bigN, l: null }; }
-    return { type: 'num', q: raw.q, ans: raw.ans, unit: raw.unit, neg: raw.neg, tol: raw.tol, e: raw.exp, big: bigN, l: null, ansText: U.display(raw, raw.ans) };
+    return { type: 'num', q: raw.q, ans: raw.ans, unit: raw.unit, neg: raw.neg, tol: raw.tol, e: raw.exp, big: bigN, l: null, ansText: U.display(raw, raw.ans), ansNum: raw.fmt ? raw.fmt(raw.ans) : U.fmt(raw.ans) };
   }
   return { q: raw.q, c: raw.choices, a: raw.ans, e: raw.exp, big: !!raw.big && raw.q.length <= 30, yn: !!raw.yn, l: null };
 }
+/* Two generated questions are the same only if stem and answer choices both match ("Which fraction
+   is smallest?" is asked with different fractions every time). A round has no repeats while fresh
+   questions keep coming; a narrow setting that runs out of them may repeat, but never back to back. */
+function rawKey(raw) { return raw.q + (raw.choices ? '\u0001' + raw.choices.slice().sort().join('\u0001') : ''); }
 function genRound(def, s, n) {
-  var items = [], seen = {}, tries = 0;
-  while (items.length < n && tries++ < n * 12) {
+  var items = [], seen = {}, tries = 0, last = null;
+  while (items.length < n && tries++ < n * 40) {
     var raw = def.gen(s);
-    if (!raw || seen[raw.q]) continue;
-    seen[raw.q] = true;
+    if (!raw) continue;
+    var k = rawKey(raw);
+    if (seen[k] && (tries < n * 12 || k === last)) continue;
+    seen[k] = true; last = k;
     items.push(fromRaw(raw, s));
   }
   return items;
 }
 function genStream(def, s) {
-  var seen = {};
+  var seen = {}, last = null;
   return function () {
-    for (var t = 0; t < 30; t++) { var raw = def.gen(s); if (!raw) continue; if (!seen[raw.q] || t > 20) { seen[raw.q] = true; return fromRaw(raw, s); } }
+    for (var t = 0; t < 40; t++) {
+      var raw = def.gen(s); if (!raw) continue;
+      var k = rawKey(raw);
+      if (seen[k] && (t < 20 || k === last)) continue;
+      seen[k] = true; last = k; return fromRaw(raw, s);
+    }
     return null;
   };
 }
@@ -182,7 +196,7 @@ function mustQuizItem(it) {
   var typed = store.mustTyped !== false, a = String(it.a);
   if (typed && /^\$?[\d,]+(\.\d+)?%?$/.test(a)) {
     var unit = a.charAt(0) === '$' ? '$' : a.slice(-1) === '%' ? '%' : '', v = parseNumber(a), dec = /\.\d/.test(a);
-    return { type: 'num', id: it.id, mk: it.id, q: it.q, ans: v, unit: unit, neg: false, tol: dec ? (unit === '%' ? 0.05 : 0.006) : 0, e: it.n || '', l: it.l, big: it.q.length <= 30, ansText: a };
+    return { type: 'num', id: it.id, mk: it.id, q: it.q, ans: v, unit: unit, neg: false, tol: dec ? (unit === '%' ? 0.05 : 0.006) : 0, e: it.n || '', l: it.l, big: it.q.length <= 30, ansText: a, ansNum: a.replace(/[$%]/g, '') };
   }
   var ds = [];
   if (it.alts && it.alts.length >= 3) ds = shuffle(it.alts.slice()).slice(0, 3);
@@ -210,291 +224,7 @@ function dailyStats() {
   return { today: today, streak: streak };
 }
 function dailyLine() { var d = dailyStats(); return h('div.daily', 'Today: ' + d.today + ' answered' + (d.streak > 1 ? ' · ' + d.streak + '-day streak' : d.today ? ' · streak started' : '')); }
-
-/* ---------- on-screen keypad (no text box to tap into) ---------- */
-function keypad(fn) {
-  var el = h('div.keypad'), pm, enter;
-  function key(label, cls, act) { var b = h('button' + (cls ? '.' + cls : ''), { type: 'button' }, label); b.addEventListener('click', act); el.appendChild(b); return b; }
-  [['1', '2', '3', 'back'], ['4', '5', '6', 'pm'], ['7', '8', '9', '.'], ['0', '/']].forEach(function (row) {
-    row.forEach(function (k) {
-      if (k === 'back') key('⌫', null, function () { fn.back(); });
-      else if (k === 'pm') pm = key('±', 'pmk', function () { fn.pm(); });
-      else if (k === '0') key('0', 'wide', function () { fn.digit('0'); });
-      else key(k, null, function () { fn.digit(k); });
-    });
-  });
-  enter = key('Check', 'act', function () { fn.enter(); });
-  el.press = function (k) { if (k === 'back') fn.back(); else if (k === 'pm') fn.pm(); else if (k === 'enter') fn.enter(); else fn.digit(k); };
-  el.pm = pm; el.enter = enter;
-  return el;
-}
-
-/* ---------- the round player ----------
-   o: { title, back, backLabel, settings, items, more (fn for unlimited modes), limit ({time} | {lives} | null),
-        letters, auto, deferred (exam mode: feedback at the end), pace (seconds per question, 0 = off), strict,
-        cls, onItem, onDone(correct, total, stars, extra), again, againLabel } */
-function playRound(o) {
-  var items = (o.items || []).slice(), more = o.more || null, limit = o.limit || null, fixedN = limit ? 0 : items.length;
-  var idx = 0, correct = 0, wrongs = 0, streak = 0, best = 0, misses = [], answers = [], t0 = Date.now(), qStart = Date.now(), lastPassage = null;
-  var cur = null, answered = false, advanced = false, negOn = false, ended = false, timerId = null, choiceBtns = [];
-  P.ext.lastRound = items;
-  var root = h('div.pg.' + (o.cls || 'pg-prac'));
-  P.mount(root, o.title);
-  if (!limit && !fixedN) { root.appendChild(h('p.empty', 'Nothing to practice here yet.')); root.appendChild(h('a.btn', { href: o.back }, o.backLabel || 'Back')); return; }
-  var headBox = h('div'), prog = h('i' + (limit && limit.time ? '.drain' : '')), passBox = h('div'), stemBox = h('div'), ansBox = h('div'), fbBox = h('div');
-  root.appendChild(h('div.round', [headBox, h('div.prog', prog), passBox, stemBox, ansBox]));
-  var entry = '';
-  var tin = h('div.tin.disp.empty', '?'), pre = h('span.unit'), suf = h('span.unit');
-  var typedBox = h('div.typed', [pre, tin, suf]);
-  var pad = keypad({
-    digit: function (d) { if (answered || !cur || cur.type !== 'num') return; if ((d === '.' || d === '/') && entry.indexOf(d) >= 0) return; if (entry.length < 12) { entry += d; paint(); } },
-    back: function () { if (answered) return; entry = entry.slice(0, -1); paint(); },
-    pm: function () { if (answered || !cur || !cur.neg) return; negOn = !negOn; paint(); },
-    enter: function () { if (answered) advance(); else submitTyped(); }
-  });
-  function paint() {
-    tin.textContent = (negOn ? '−' : '') + (entry || '?'); tin.classList.toggle('empty', !entry);
-    pad.pm.classList.toggle('on', negOn);
-    pad.enter.textContent = answered ? (hasNext() ? 'Next' : 'See results') : 'Check';
-  }
-  function hasNext() { return limit ? !(limit.lives && wrongs >= limit.lives) : idx + 1 < fixedN; }
-  function remaining() { return limit && limit.time ? Math.max(0, limit.time - (Date.now() - t0) / 1000) : 0; }
-  function qElapsed() { return (Date.now() - qStart) / 1000; }
-  function head() {
-    var mid;
-    if (limit && limit.time) { var r = Math.ceil(remaining()); mid = h('span.clock' + (r <= 10 ? '.over' : ''), mmss(r)); }
-    else if (limit && limit.lives) { var hearts = ''; for (var i = 0; i < limit.lives; i++) hearts += i < limit.lives - wrongs ? '♥' : '♡'; mid = h('span.lives', hearts); }
-    else mid = h('span', (idx + 1) + ' / ' + fixedN);
-    var qc = o.pace ? h('span.clock.q' + (qElapsed() > o.pace ? '.over' : ''), mmss(Math.floor(qElapsed()))) : null;
-    return h('div.rhead', [h('a', { href: o.back }, '← ' + (o.backLabel || 'Back')), h('span.spacer'), qc, mid, h('span', '✓ ' + correct), streak >= 2 ? h('span.streak', '🔥 ' + streak) : null]);
-  }
-  function repaintHead() { P.clear(headBox); headBox.appendChild(head()); }
-  function tick() {
-    if (!document.body.contains(root)) { clearInterval(timerId); return; }
-    if (ended) return;
-    if (limit && limit.time) { prog.style.width = Math.round(remaining() / limit.time * 100) + '%'; if (remaining() <= 0) { finish(); return; } }
-    repaintHead();
-    if (o.pace && o.strict && !answered && qElapsed() >= o.pace) timeUp();
-  }
-  if ((limit && limit.time) || o.pace) timerId = setInterval(tick, 250);
-  function onKey(ev) {
-    if (!document.body.contains(root)) { document.removeEventListener('keydown', onKey); return; }
-    if (ev.key === 'Enter') { ev.preventDefault(); if (answered) advance(); else if (cur && cur.type === 'num') submitTyped(); return; }
-    if (!cur || answered) return;
-    if (cur.type === 'num') {
-      if (/^[0-9.\/]$/.test(ev.key)) { pad.press(ev.key); ev.preventDefault(); }
-      else if (ev.key === 'Backspace') { pad.press('back'); ev.preventDefault(); }
-      else if (ev.key === '-' && cur.neg) { pad.press('pm'); ev.preventDefault(); }
-      return;
-    }
-    var k = ev.key.toLowerCase(), i = -1;
-    if (cur.yn) { if (k === 'y') i = 0; else if (k === 'n') i = 1; }
-    if (i < 0 && /^[a-e]$/.test(k)) i = k.charCodeAt(0) - 97;
-    if (i < 0 && /^[1-5]$/.test(k)) i = parseInt(k, 10) - 1;
-    if (i >= 0 && i < choiceBtns.length) { choiceBtns[i].click(); ev.preventDefault(); }
-  }
-  document.addEventListener('keydown', onKey);
-  function nextItem() {
-    if (idx < items.length) return items[idx];
-    if (more) { var it = more(); if (it) { items.push(it); return it; } }
-    return null;
-  }
-  function show() {
-    cur = nextItem(); if (!cur) { finish(); return; }
-    answered = false; advanced = false; qStart = Date.now(); choiceBtns = [];
-    var it = cur;
-    repaintHead();
-    if (!limit) prog.style.width = Math.round(idx / fixedN * 100) + '%';
-    else if (limit.lives) prog.style.width = '0%';
-    P.clear(passBox);
-    if (it.p) {
-      var pass = h('div.passage', it.p);
-      if (it.kind === 'rc' && it.p === lastPassage) {
-        pass.classList.add('hidden');
-        var tog = h('a.ptoggle', { href: '#' }, 'Show passage');
-        tog.addEventListener('click', function (ev) { ev.preventDefault(); pass.classList.toggle('hidden'); tog.textContent = pass.classList.contains('hidden') ? 'Show passage' : 'Hide passage'; });
-        passBox.appendChild(tog);
-      }
-      passBox.appendChild(pass);
-      lastPassage = it.p;
-    }
-    P.clear(stemBox);
-    if (it.kind === 'ds') stemBox.appendChild(h('div.ds-note', 'Data sufficiency: decide whether the statements give enough information to answer the question.'));
-    stemBox.appendChild(h('div.stem' + (it.big ? '.big' : ''), it.q));
-    P.clear(fbBox);
-    if (it.type === 'num') {
-      if (typedBox.parentNode !== ansBox) { P.clear(ansBox); ansBox.appendChild(typedBox); ansBox.appendChild(fbBox); ansBox.appendChild(pad); }
-      pre.textContent = it.unit === '$' ? '$' : ''; suf.textContent = it.unit && it.unit !== '$' ? it.unit : '';
-      pad.pm.classList.toggle('dim', !it.neg); negOn = false; entry = '';
-      tin.classList.remove('ok', 'bad'); paint();
-      window.scrollTo(0, 0);
-    } else {
-      P.clear(ansBox);
-      var choices = h('div.choices' + (it.big ? '.grid2' : ''));
-      it.c.forEach(function (c, i) {
-        var b = h('button.choice', { type: 'button' }, [(o.letters && !it.big) ? h('span.lt', LETTERS[i]) : null, h('span', c)]);
-        b.addEventListener('click', function () {
-          if (answered) return;
-          var ok = i === it.a;
-          choiceBtns.forEach(function (bb, j) { bb.disabled = true; if (o.deferred) { if (j === i) bb.classList.add('picked'); return; } if (j === it.a) bb.classList.add('correct'); if (j === i) bb.classList.add(ok ? 'picked' : 'wrong'); });
-          finishAnswer(ok, (o.letters && !it.big) ? LETTERS[it.a] : it.c[it.a], null, i);
-        });
-        choiceBtns.push(b); choices.appendChild(b);
-      });
-      ansBox.appendChild(choices); ansBox.appendChild(fbBox);
-      window.scrollTo(0, 0);
-    }
-  }
-  function submitTyped() {
-    var v = parseNumber(entry);
-    if (v == null) { if (entry) return; tin.classList.add('bad'); finishAnswer(false, cur.ansText, 'skip'); paint(); return; }
-    if (negOn) v = -Math.abs(v);
-    var ok = typedOk(v, cur);
-    if (!o.deferred) tin.classList.add(ok ? 'ok' : 'bad');
-    finishAnswer(ok, cur.ansText, null, null, (negOn ? '−' : '') + entry);
-    if (!(ok && o.auto) && !o.deferred) paint();
-  }
-  function timeUp() {
-    if (answered || !cur) return;
-    if (cur.type === 'num') { if (!o.deferred) tin.classList.add('bad'); finishAnswer(false, cur.ansText, 'time'); paint(); }
-    else { choiceBtns.forEach(function (bb, j) { bb.disabled = true; if (!o.deferred && j === cur.a) bb.classList.add('correct'); }); finishAnswer(false, (o.letters && !cur.big) ? LETTERS[cur.a] : cur.c[cur.a], 'time'); }
-  }
-  function finishAnswer(ok, ansText, why, pickedIdx, typedText) {
-    answered = true;
-    var it = cur, curIdx = idx, secs = qElapsed();
-    answers.push({ it: it, ok: ok, why: why, picked: pickedIdx, typed: typedText, ansText: ansText, secs: secs });
-    if (ok) { correct++; streak++; if (streak > best) best = streak; } else { streak = 0; wrongs++; misses.push(it); }
-    if (o.onItem) o.onItem(it, ok);
-    bumpDaily();
-    repaintHead();
-    var livesOut = limit && limit.lives && wrongs >= limit.lives;
-    if (o.deferred && !livesOut) { setTimeout(function () { if (idx === curIdx && answered) advance(); }, 220); return; }
-    if (ok && o.auto) { setTimeout(function () { if (idx === curIdx && answered) advance(); }, 450); return; }
-    var f = h('div.feedback.' + (ok ? 'ok' : 'bad'));
-    var label = ok ? ('Correct' + (streak >= 3 ? ' — ' + streak + ' in a row' : '')) : ((why === 'time' ? 'Time’s up' : why === 'skip' ? 'Skipped' : 'Not quite') + ' — the answer is ' + ansText);
-    f.appendChild(h('b.v', label));
-    if (it.e) f.appendChild(h('div.exp', it.e));
-    if (it.l) f.appendChild(h('a.learn', { href: it.l }, 'Learn → ' + linkTitle(it.l)));
-    if (it.type !== 'num') {
-      var next = h('button.btn.primary.block', { type: 'button', style: 'margin-top:12px' }, hasNext() ? 'Next' : 'See results');
-      next.addEventListener('click', advance);
-      f.appendChild(next);
-    } else paint();
-    fbBox.appendChild(f);
-    setTimeout(function () { f.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, 30);
-  }
-  function advance() {
-    if (!answered || advanced) return; advanced = true; idx++;
-    if (limit && limit.lives && wrongs >= limit.lives) { finish(); return; }
-    if (limit && limit.time && remaining() <= 0) { finish(); return; }
-    show();
-  }
-  function finish() {
-    if (ended) return; ended = true;
-    clearInterval(timerId); document.removeEventListener('keydown', onKey);
-    var answeredN = answers.length, secs = Math.round((Date.now() - t0) / 1000), total = limit ? answeredN : fixedN;
-    var st = total ? starsFor(correct, total) : 0;
-    if (limit && limit.time && answeredN < 5) st = 0;
-    var avg = answeredN ? answers.reduce(function (a, x) { return a + x.secs; }, 0) / answeredN : 0;
-    var rec = o.onDone ? o.onDone(correct, total, st, { answered: answeredN, secs: secs }) : null;
-    P.clear(root);
-    var res = h('div.result', [starsBig(st), h('div.score', correct + ' / ' + total)]);
-    if (limit && limit.time) res.appendChild(h('div.modeline', answeredN + ' answered in ' + mmss(limit.time) + ' · ' + (Math.round(correct / limit.time * 600) / 10) + ' correct per minute'));
-    else if (limit && limit.lives) res.appendChild(h('div.modeline', 'Survived ' + answeredN + ' question' + (answeredN === 1 ? '' : 's')));
-    else if (o.pace) res.appendChild(h('div.modeline', 'Average ' + mmss(Math.round(avg)) + ' per question · target ' + mmss(o.pace) + ' · ' + answers.filter(function (x) { return x.secs > o.pace; }).length + ' over time'));
-    res.appendChild(h('div.muted', st === 3 ? 'Excellent.' : st === 2 ? 'Solid — one more round for three stars.' : st === 1 ? 'Getting there.' : 'Keep at it — review below.'));
-    res.appendChild(h('div.statrow', [h('div', [h('b', (total ? Math.round(correct / total * 100) : 0) + '%'), 'accuracy']), h('div', [h('b', String(best)), 'best streak']), h('div', [h('b', mmss(secs)), 'time'])]));
-    if (rec && rec.best != null) res.appendChild(h('div.muted.small', 'Best so far: ' + rec.best + ' / ' + rec.total + ' · ' + rec.plays + ' play' + (rec.plays === 1 ? '' : 's')));
-    var row = h('div.btnrow', { style: 'justify-content:center' });
-    if (o.again) row.appendChild(h('button.btn.primary', { type: 'button', on: { click: o.again } }, o.againLabel || 'Play again'));
-    if (o.settings) row.appendChild(h('a.btn', { href: o.settings }, 'Settings'));
-    var list = h('div.review.hidden'), reviewAll = !!o.deferred, pool = reviewAll ? answers : answers.filter(function (x) { return !x.ok; });
-    if (pool.length) {
-      var mb = h('button.btn', { type: 'button' }, reviewAll ? 'Review all (' + pool.length + ')' : 'Review misses (' + pool.length + ')');
-      mb.addEventListener('click', function () { list.classList.toggle('hidden'); });
-      pool.forEach(function (x) {
-        var m = x.it, your = x.why === 'time' ? 'ran out of time' : x.why === 'skip' ? 'skipped' : m.type === 'num' ? (x.typed || '') : ((o.letters && !m.big) ? LETTERS[x.picked] + ' — ' : '') + m.c[x.picked];
-        var ansT = m.type === 'num' ? m.ansText : ((o.letters && !m.big) ? LETTERS[m.a] + ' — ' : '') + m.c[m.a];
-        list.appendChild(h('div.miss', [o.pace || (limit && limit.time) ? h('span.t', mmss(Math.round(x.secs))) : null, h('div.q', m.q), h('div.your.' + (x.ok ? 'ok' : 'bad'), (x.ok ? '✓ ' : '✗ ') + 'Your answer: ' + your), x.ok ? null : h('div.a', 'Answer: ' + ansT), m.e ? h('div.small.muted', m.e) : null, m.l ? h('a.learn.small', { href: m.l }, 'Learn → ' + linkTitle(m.l)) : null]));
-      });
-      row.appendChild(mb);
-    }
-    row.appendChild(h('a.btn', { href: o.back }, o.backLabel || 'Back'));
-    res.appendChild(row); res.appendChild(list);
-    root.appendChild(h('div.round', [h('div.rhead', [h('a', { href: o.back }, '← ' + (o.backLabel || 'Back')), h('span.spacer'), h('span', o.title)]), res]));
-    window.scrollTo(0, 0);
-  }
-  show();
-}
-
-/* ---------- grid games ---------- */
-function playGrid(def) {
-  var s = settingsFor(def), g = def.gen(s), checked = false, fills = [], cellEls = [], curCell = null;
-  function selectCell(el) { if (curCell) curCell.classList.remove('cur'); curCell = el; el.classList.add('cur'); }
-  var root = h('div.pg.pg-prac'); P.mount(root, def.title);
-  var wrap = h('div.round', [h('div.rhead', [h('a', { href: '#/practice/grid/' + def.id }, '← ' + def.title), h('span.spacer'), h('span', g.targets + ' to find')]), h('div.stem', g.q)]);
-  var gridEl = h('div.ggrid', { style: 'grid-template-columns:repeat(' + g.cols + ',1fr)' });
-  g.cells.forEach(function (c) {
-    var el;
-    if (c.head) el = h('div.gcell.head', c.show);
-    else if (g.mode === 'select') { el = h('button.gcell', { type: 'button' }, c.show); el.addEventListener('click', function () { if (!checked) el.classList.toggle('sel'); }); }
-    else {
-      el = h('div.gcell.fill', h('span.val', ''));
-      el.addEventListener('click', function () { if (!checked) selectCell(el); });
-      fills.push(el);
-    }
-    cellEls.push(el); gridEl.appendChild(el);
-  });
-  wrap.appendChild(gridEl);
-  wrap.appendChild(h('div.glegend', g.mode === 'select' ? 'Tap a number to mark it; tap again to unmark. Then press Check.' : 'Tap a cell, key in the product, then Next cell. Press Check when the block is full.'));
-  var pad = null;
-  if (g.mode === 'fill') {
-    pad = keypad({
-      digit: function (d) { if (checked || !curCell || d === '.' || d === '/') return; var sp = curCell.firstChild; if (sp.textContent.length < 6) sp.textContent += d; },
-      back: function () { if (checked || !curCell) return; var sp = curCell.firstChild; sp.textContent = sp.textContent.slice(0, -1); },
-      pm: function () {},
-      enter: function () { if (checked) return; var k = fills.indexOf(curCell); if (k >= 0 && k + 1 < fills.length) selectCell(fills[k + 1]); else if (fills.length) selectCell(fills[0]); }
-    });
-    pad.pm.classList.add('dim'); pad.enter.textContent = 'Next cell';
-    wrap.appendChild(pad);
-    if (fills.length) selectCell(fills[0]);
-  }
-  var checkBtn = h('button.btn.primary.block', { type: 'button' }, 'Check');
-  checkBtn.addEventListener('click', check);
-  wrap.appendChild(checkBtn);
-  var resBox = h('div'); wrap.appendChild(resBox);
-  root.appendChild(wrap);
-  function onKey(ev) {
-    if (!document.body.contains(root)) { document.removeEventListener('keydown', onKey); return; }
-    if (!pad || checked) return;
-    if (/^[0-9]$/.test(ev.key)) { pad.press(ev.key); ev.preventDefault(); }
-    else if (ev.key === 'Backspace') { pad.press('back'); ev.preventDefault(); }
-    else if (ev.key === 'Enter' || ev.key === 'Tab') { pad.press('enter'); ev.preventDefault(); }
-  }
-  document.addEventListener('keydown', onKey);
-  function check() {
-    if (checked) return; checked = true;
-    var hits = 0, wrong = 0, missed = 0, total = g.targets;
-    g.cells.forEach(function (c, i) {
-      var el = cellEls[i]; if (c.head) return;
-      if (g.mode === 'select') {
-        var sel = el.classList.contains('sel'); el.classList.remove('sel'); el.disabled = true;
-        if (c.target && sel) { hits++; el.classList.add('hit'); } else if (c.target) { missed++; el.classList.add('miss'); } else if (sel) { wrong++; el.classList.add('wrong'); }
-      } else {
-        var v = parseNumber(el.firstChild.textContent); el.classList.remove('cur');
-        if (v !== null && v === c.ans) { hits++; el.classList.add('ok'); } else { wrong++; el.classList.add('bad'); el.appendChild(h('div.want', String(c.ans))); }
-      }
-    });
-    var score = Math.max(0, hits - (g.mode === 'select' ? wrong : 0)), st = starsFor(score, total);
-    var rec = recordRound('drills', def.id, score, total);
-    checkBtn.classList.add('hidden'); if (pad) pad.classList.add('hidden');
-    var res = h('div.result', [starsBig(st), h('div.score', hits + ' / ' + total), h('div.gscore', g.mode === 'select' ? (missed + ' missed · ' + wrong + ' wrong tap' + (wrong === 1 ? '' : 's')) : (wrong + ' wrong')), h('div.small.muted', { style: 'text-align:left;white-space:pre-line' }, g.exp)]);
-    if (rec) res.appendChild(h('div.muted.small', 'Best so far: ' + rec.best + ' / ' + rec.total + ' · ' + rec.plays + ' play' + (rec.plays === 1 ? '' : 's')));
-    res.appendChild(h('div.btnrow', { style: 'justify-content:center' }, [h('button.btn.primary', { type: 'button', on: { click: P.render } }, 'New grid'), h('a.btn', { href: '#/practice/grid/' + def.id }, 'Settings'), h('a.btn', { href: '#/practice' }, 'Practice')]));
-    resBox.appendChild(res);
-    setTimeout(function () { res.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, 30);
-  }
-}
+X.hooks.answered = bumpDaily;
 
 /* ---------- must-knows: hub ---------- */
 P.route(/^#\/must$/, function () {
@@ -505,7 +235,7 @@ P.route(/^#\/must$/, function () {
     h('div.flex', [h('b', all.known + ' known'), h('span.muted', '· ' + all.learning + ' learning · ' + weak + ' weak · ' + all.fresh + ' not seen')]),
     bar(all.known / Math.max(1, all.n)),
     h('div.btnrow', [
-      h('a.btn.primary', { href: '#/must/quiz/weak' }, weak >= 4 ? 'Quiz my weak spots (' + weak + ')' : 'Quiz: weak spots & new'),
+      h('a.btn.primary', { href: '#/must/quiz/weak' }, weak >= 4 ? 'Quiz my weak spots (' + weak + ')' : all.fresh ? 'Quiz: weak spots & new' : 'Quiz: review what I know'),
       h('a.btn', { href: '#/must/quiz/all' }, 'Random quiz'),
       h('a.btn', { href: '#/must/cards/all' }, 'Random cards')
     ]),
@@ -557,54 +287,18 @@ P.route(/^#\/must\/g\/([A-Z])(?:\/([A-Z0-9]+))?$/, function (gid, open) {
     if (open === it.id) target = card;
   });
   P.mount(pg, g.title);
-  if (target) { setTimeout(function () { target.scrollIntoView({ block: 'center' }); }, 0); return 'noscroll'; }
+  if (target) { if (!P.nav.restoring) setTimeout(function () { target.scrollIntoView({ block: 'center' }); }, 0); return 'noscroll'; }
 });
 
 /* ---------- must-knows: flashcards ---------- */
 P.route(/^#\/must\/cards\/([A-Za-z]+)$/, function (scope) {
   var pool = scopeItems(scope); if (!pool.length) return false;
-  var items = weakFirst(pool).slice(0, 20), idx = 0, got = 0, missed = [];
-  var title = 'Cards · ' + scopeTitle(scope), root = h('div.pg.pg-must');
-  P.mount(root, title);
-  function show() {
-    P.clear(root);
-    var it = items[idx];
-    var card = h('div.round', [
-      h('div.rhead', [h('a', { href: '#/must' }, '← Must-knows'), h('span.spacer'), h('span', (idx + 1) + ' / ' + items.length), h('span', '✓ ' + got)]),
-      h('div.prog', h('i', { style: 'width:' + Math.round(idx / items.length * 100) + '%' })),
-      h('div.stem', it.q)
-    ]);
-    var back = h('div.feedback.hidden', [h('b.v', it.a), it.n ? h('div.exp', it.n) : null, it.l ? h('a.learn', { href: it.l }, 'Learn → ' + linkTitle(it.l)) : null]);
-    var reveal = h('button.btn.primary.block', { type: 'button' }, 'Show answer');
-    var revealed = false, sx = null;
-    function miss() { markMust(it.id, false); bumpDaily(); missed.push(it); next(); }
-    function hit() { markMust(it.id, true); bumpDaily(); got++; next(); }
-    var grade = h('div.btnrow.hidden', [
-      h('button.btn', { type: 'button', style: 'flex:1', on: { click: miss } }, '\u2717 Missed it'),
-      h('button.btn.primary', { type: 'button', style: 'flex:1', on: { click: hit } }, '\u2713 Got it')
-    ]);
-    var hintSwipe = h('div.swipehint.hidden', 'Swipe right for got it, left for missed.');
-    reveal.addEventListener('click', function () { revealed = true; back.classList.remove('hidden'); grade.classList.remove('hidden'); hintSwipe.classList.remove('hidden'); reveal.classList.add('hidden'); });
-    card.classList.add('card-swipe');
-    card.addEventListener('touchstart', function (ev) { sx = ev.touches[0].clientX; }, { passive: true });
-    card.addEventListener('touchmove', function (ev) { if (sx === null || !revealed) return; var dx = ev.touches[0].clientX - sx; card.classList.toggle('right', dx > 40); card.classList.toggle('left', dx < -40); }, { passive: true });
-    card.addEventListener('touchend', function (ev) { if (sx === null) return; var dx = ev.changedTouches[0].clientX - sx; sx = null; card.classList.remove('left', 'right'); if (!revealed) return; if (dx > 70) hit(); else if (dx < -70) miss(); });
-    card.appendChild(reveal); card.appendChild(back); card.appendChild(grade); card.appendChild(hintSwipe);
-    root.appendChild(card);
-    window.scrollTo(0, 0);
-  }
-  function next() { idx++; if (idx < items.length) show(); else finish(); }
-  function finish() {
-    P.clear(root);
-    var st = starsFor(got, items.length);
-    var res = h('div.result', [starsBig(st), h('div.score', got + ' / ' + items.length), h('div.muted', 'Items you missed come back first next time.')]);
-    res.appendChild(h('div.btnrow', { style: 'justify-content:center' }, [h('button.btn.primary', { type: 'button', on: { click: P.render } }, 'Again'), h('a.btn', { href: '#/must/quiz/' + scope }, 'Quiz these'), h('a.btn', { href: '#/must' }, 'Must-knows')]));
-    if (missed.length) { var list = h('div', { style: 'margin-top:12px' }); missed.forEach(function (m) { list.appendChild(h('div.miss', [h('div.q', m.q), h('div.a', m.a), m.l ? h('a.learn.small', { href: m.l }, 'Learn →') : null])); }); res.appendChild(list); }
-    root.appendChild(h('div.round', [h('div.rhead', [h('a', { href: '#/must' }, '← Must-knows'), h('span.spacer'), h('span', title)]), res]));
-    window.scrollTo(0, 0);
-  }
-  show();
-});
+  X.cards({
+    title: 'Cards \u00b7 ' + scopeTitle(scope), cls: 'pg-must', back: '#/must', backLabel: 'Must-knows',
+    items: weakFirst(pool).slice(0, 20), onGrade: function (it, ok) { markMust(it.id, ok); },
+    quizHref: '#/must/quiz/' + scope, again: P.render
+  });
+}, { parent: mustParent });
 
 /* ---------- must-knows: quiz ---------- */
 P.route(/^#\/must\/quiz\/([A-Za-z]+)$/, function (scope) {
@@ -612,13 +306,13 @@ P.route(/^#\/must\/quiz\/([A-Za-z]+)$/, function (scope) {
   var mode = store.mustRound || 'q12', pm = parseMode(mode), items = [], more = null;
   if (!pm.limit) items = shuffle(weakFirst(pool).slice(0, pm.n).map(mustQuizItem));
   else { var queue = []; more = function () { if (!queue.length) queue = weakFirst(pool); return mustQuizItem(queue.shift()); }; }
-  playRound({
+  X.round({
     title: 'Quiz \u00b7 ' + scopeTitle(scope), back: '#/must', backLabel: 'Must-knows', items: items, more: more, limit: pm.limit, cls: 'pg-must', letters: true, auto: false,
     onItem: function (it, ok) { markMust(it.mk, ok); },
     onDone: function (c, n) { return recordRound('mustq', scope + (pm.limit ? '@' + mode : ''), c, n, !!pm.limit); },
     again: P.render, againLabel: 'Another round'
   });
-});
+}, { parent: mustParent });
 
 /* ---------- practice: hub ---------- */
 function totalStars() {
@@ -681,30 +375,35 @@ P.route(/^#\/practice$/, function () {
   P.mount(pg, 'Practice');
 });
 
-/* ---------- practice: drills ---------- */
+/* ---------- practice: drills and grid games ----------
+   Each has a set-up page and a play route. Play routes are marked with a parent so that Back,
+   Forward or a reload never starts a round by itself. */
+function drillSetup(id) { return '#/practice/drill/' + id; }
+function gridSetup(id) { return '#/practice/grid/' + id; }
+function toHub() { return '#/practice'; }
 P.route(/^#\/practice\/drill\/([a-z0-9-]+)$/, function (id) {
   var d = drillById(id); if (!d) return false;
-  settingsPage(d, '#/practice/drill/' + d.id + '/play', 'Settings are remembered on this device.');
+  settingsPage(d, drillSetup(d.id) + '/play', 'Settings are remembered on this device.');
 });
 P.route(/^#\/practice\/drill\/([a-z0-9-]+)\/play$/, function (id) {
   var d = drillById(id); if (!d) return false;
   var s = settingsFor(d), mode = s.round || 'q10', pm = parseMode(mode);
-  setLastPlay('#/practice/drill/' + d.id + '/play', d.title);
-  playRound({
-    title: d.title + (pm.limit ? ' \u00b7 ' + modeLabel(mode) : ''), back: '#/practice', backLabel: 'Practice', settings: '#/practice/drill/' + d.id,
+  setLastPlay(drillSetup(d.id) + '/play', d.title);
+  X.round({
+    title: d.title + (pm.limit ? ' \u00b7 ' + modeLabel(mode) : ''), back: '#/practice', backLabel: 'Practice', settings: drillSetup(d.id),
     items: pm.limit ? [] : genRound(d, s, pm.n), more: pm.limit ? genStream(d, s) : null, limit: pm.limit, letters: false, auto: true,
     onDone: function (c, n) { return recordRound('drills', d.id + (pm.limit ? '@' + mode : ''), c, n, !!pm.limit); }, again: P.render
   });
-});
+}, { parent: drillSetup });
 P.route(/^#\/practice\/grid\/([a-z0-9-]+)$/, function (id) {
   var g = gridById(id); if (!g) return false;
-  settingsPage(g, '#/practice/grid/' + g.id + '/play', null);
+  settingsPage(g, gridSetup(g.id) + '/play', null);
 });
 P.route(/^#\/practice\/grid\/([a-z0-9-]+)\/play$/, function (id) {
   var g = gridById(id); if (!g) return false;
-  setLastPlay('#/practice/grid/' + g.id + '/play', g.title);
-  playGrid(g);
-});
+  setLastPlay(gridSetup(g.id) + '/play', g.title);
+  X.grid({ title: g.title, back: gridSetup(g.id), grid: g.gen(settingsFor(g)), record: function (score, total) { return recordRound('drills', g.id, score, total); }, again: P.render });
+}, { parent: gridSetup });
 
 /* ---------- practice: question sets ---------- */
 function markMissed(it, ok) {
@@ -719,12 +418,12 @@ P.route(/^#\/practice\/set\/([a-z0-9-]+)$/, function (id) {
   if (s.kind !== 'rc') items = shuffle(items);
   setLastPlay('#/practice/set/' + s.id, s.title);
   var po = setPlayOpts();
-  playRound({ title: s.title, back: '#/practice', backLabel: 'Practice', items: items, letters: true, auto: false, deferred: po.deferred, pace: po.pace, strict: po.strict, onItem: markMissed, onDone: function (c, n) { return recordRound('sets', s.id, c, n); }, again: P.render });
-});
+  X.round({ title: s.title, back: '#/practice', backLabel: 'Practice', items: items, letters: true, auto: false, deferred: po.deferred, pace: po.pace, strict: po.strict, onItem: markMissed, onDone: function (c, n) { return recordRound('sets', s.id, c, n); }, again: P.render });
+}, { parent: toHub });
 P.route(/^#\/practice\/mixed$/, function () {
   var items = shuffle(allQuestions(function (s) { return s.kind !== 'rc'; })).slice(0, 10), po = setPlayOpts();
-  playRound({ title: 'Mixed set', back: '#/practice', backLabel: 'Practice', items: items, letters: true, auto: false, deferred: po.deferred, pace: po.pace, strict: po.strict, onItem: markMissed, onDone: function (c, n) { return recordRound('sets', 'mixed', c, n); }, again: P.render, againLabel: 'New mixed set' });
-});
+  X.round({ title: 'Mixed set', back: '#/practice', backLabel: 'Practice', items: items, letters: true, auto: false, deferred: po.deferred, pace: po.pace, strict: po.strict, onItem: markMissed, onDone: function (c, n) { return recordRound('sets', 'mixed', c, n); }, again: P.render, againLabel: 'New mixed set' });
+}, { parent: toHub });
 P.route(/^#\/practice\/missed$/, function () {
   var ids = P.bucket('missed');
   var items = shuffle(allQuestions(function (s, q) { return !!ids[q.id]; }));
@@ -733,8 +432,8 @@ P.route(/^#\/practice\/missed$/, function () {
     return;
   }
   var po = setPlayOpts();
-  playRound({ title: 'Retry missed', back: '#/practice', backLabel: 'Practice', items: items, letters: true, auto: false, deferred: po.deferred, pace: po.pace, strict: po.strict, onItem: markMissed, again: P.render });
-});
+  X.round({ title: 'Retry missed', back: '#/practice', backLabel: 'Practice', items: items, letters: true, auto: false, deferred: po.deferred, pace: po.pace, strict: po.strict, onItem: markMissed, again: P.render });
+}, { parent: toHub });
 
 /* ---------- hooks used by the core app ---------- */
 var questionCount = 0; SETS.forEach(function (s) { questionCount += s.questions.length; });

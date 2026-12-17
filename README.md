@@ -10,14 +10,16 @@ and question sets. It is plain HTML, CSS and JavaScript with no build step, serv
 | --- | --- |
 | `index.html` | The page shell plus the **exported content block**: 135 reference-page templates, the formula sheet and the two JSON indexes. The block between the `===== Content exported …` comments comes from the app's publish step. Regenerate it; do not hand-edit it. |
 | `assets/app.css` | All styles. Dark mode is `html[data-theme="dark"]`, chosen from the saved preference or the system setting. |
-| `assets/app.js` | Router, side navigation (built from the sections index), home, section, page and formula views, search, theme and the shared progress store (`localStorage` key `pmref.v1`). |
+| `assets/app.js` | Router (history, scroll positions, tabs, header back button), side navigation (built from the sections index), home, section, page and formula views, search, theme and the shared progress store (`localStorage` key `pmref.v1`). |
 | `assets/mustknows.js` | The must-know items, grouped by section letter. |
 | `assets/drills.js` | Drill generators and grid games. Every answer is computed, so keys cannot be wrong. Each drill declares `opts` (round length, typed vs multiple choice, ranges, question kinds) that the settings page renders. |
 | `assets/questions.js` | Problem-solving and data-sufficiency question sets. |
 | `assets/questions-verbal.js` | Critical-reasoning and reading-comprehension question sets. |
-| `assets/practice.js` | The must-knows and practice screens and the shared round player (choices, feedback, explanations, stars, review of misses, progress). |
-| `sw.js`, `manifest.webmanifest`, `assets/icon*.png` | Offline support and home-screen install. The service worker is network-first with cache fallback. |
-| `tools/check.js` | Validates the data files against `index.html`. Run `node tools/check.js` after editing any data file. |
+| `assets/play.js` | The play screen: the fixed full-screen stage, the on-screen keypad, touch handling, vibration and click sound, and the three players that run on it (rounds, grid games, flashcards). |
+| `assets/practice.js` | The must-knows and practice screens: hubs, set-up pages, question sets, progress. It starts games through `PM.play`. |
+| `sw.js`, `manifest.webmanifest`, `assets/icon*.png` | Offline support and home-screen install. See "Releasing" below. |
+| `tools/bump.js` | Gives the site a new release version. Run it before every deploy. |
+| `tools/check.js` | Validates the data files and the release (versions, file lists, script order, syntax). Run it before every deploy. |
 
 ## Routes
 
@@ -26,14 +28,50 @@ and question sets. It is plain HTML, CSS and JavaScript with no build step, serv
 `all` or `weak`) · `#/practice`, `#/practice/drill/<id>` (settings) and `#/practice/drill/<id>/play`, `#/practice/grid/<id>` and
 `#/practice/grid/<id>/play`, `#/practice/set/<id>`, `#/practice/mixed`, `#/practice/missed` · `#/about`.
 
+The addresses that run a game (`…/play`, the quizzes, cards and question sets) are registered with a
+`parent`. A game only starts when you arrive by a tap. Opening such an address directly, reloading
+it, or coming back to it with Back shows the parent screen instead, so a round never starts by
+surprise. A round you leave (Back, a "Learn" link, a tab) is paused and kept: Back or Forward onto
+it resumes the same round, and a finished round shows its result again.
+
+## Navigation
+
+`app.js` numbers every history entry (`history.state.pmi`), so it knows whether a move was Back,
+Forward, a new screen, a tab or a reload, and restores the scroll position of screens you return to.
+Each tab remembers its last screen; tapping the active tab goes to its first screen. The header shows
+a back button on every screen that has a parent. Search replaces the header row instead of adding
+one, and closing it puts back exactly what was underneath.
+
 ## Round formats
 
 Drills run as a fixed count (10, 20, 30), a timed sprint (60 s, 2 min, 3 min) or a 3-lives survival
 round; the choice lives on each drill's settings page. Must-know quizzes have the same choice on the
 Must-knows page. Question sets have two switches on the Practice page: feedback after each question or
 only at the end (exam mode, with a full review), and a 2:00-per-question clock that can be shown or
-enforced. All of this is handled by `playRound` in `assets/practice.js` through its `limit`,
+enforced. All of this is handled by `PM.play.round` in `assets/play.js` through its `limit`,
 `deferred`, `pace` and `strict` options.
+
+## The play screen
+
+While a game runs, the page is a fixed full-screen stage (`body.playing`, `.stage`): a top bar, a
+question area that scrolls on its own if it must, and a bottom block with the answer display, the
+keypad or the big choices, and the action key. The rules that keep it steady:
+
+- The bottom block is sized in pixels from the screen (`--row`, `--disp`, `--gap`, set by `layout()`
+  in `play.js`) and is only measured again when the screen itself changes size. Nothing that happens
+  during a round may change its height. Feedback and corrections are laid over the keys, never
+  inserted above them.
+- The page cannot scroll or zoom while playing, and the tab bar is hidden.
+- Keys act when the finger lands (`pointerdown`), not when it lifts. A tap in the gap between two
+  keys goes to the nearer key. Digits typed during the short "correct" flash go to the next question.
+- The keypad is in phone order, 1-2-3 on top.
+
+Keypad feel is a setting ("Keypad & feel" on every drill's set-up page and under About): vibration
+Light, Strong or Off, a click sound, and checking typed answers instantly when right. Android phones vibrate through
+`navigator.vibrate`. iPhones have no vibration API for web pages, so `play.js` toggles a hidden
+`<input type="checkbox" switch>`, which makes Safari play its own switch tick (iOS 18 or later, with
+System Haptics on in Settings › Sounds & Haptics). On an iPhone a tick can only be started from a
+finished tap, so Light ticks as the finger lifts.
 
 ## Adding content
 
@@ -68,17 +106,44 @@ for a typed numeric answer (converted to multiple choice automatically when the 
 and `kindsOpt`; `N_OPT` and `MODE_OPT` are the shared round-length and answer-mode settings. A grid game is a
 `grid(...)` call returning `{ q, cols, mode: 'select' | 'fill', cells, targets, exp }`.
 
-After any change: `node tools/check.js`, then bump `VERSION` in `sw.js` so phones drop the old
-offline cache.
+## Releasing
+
+After any change to `index.html`, `sw.js` or anything in `assets/`:
+
+```
+node tools/bump.js     # new version, e.g. 2026-12-17.2
+node tools/check.js    # must say "All checks passed."
+```
+
+then commit and push to `main`; GitHub Pages publishes it within a minute or two.
+
+The version lives in three places that `bump.js` keeps equal: `VERSION` in `sw.js`, `APP_VERSION` in
+`assets/app.js`, and the `?v=` stamp on every script and style link in `index.html`. It is shown at
+the bottom of the About page. `check.js` fails if the three differ, if a file is missing from the
+page or from the worker's list, or if files changed since the last push without a new version.
+
+What the service worker (`sw.js`) does with it:
+
+- When a release installs, it downloads the page and every stamped file and saves them together, or
+  not at all. The saved page and scripts therefore always belong to one release.
+- Scripts and styles are served from the saved copy, so the site starts fast and works offline. Each
+  is compared with the server in the background; a file edited without a new version still arrives,
+  one visit late.
+- The page comes from the network when it answers within 3 seconds, otherwise from the saved copy.
+- A new release takes over as soon as it has installed. A page that is still open and older than the
+  worker shows "A new version is ready" with a Reload button; a current page shows nothing.
+
+A phone that still holds a page from before versioning gets the missing script loaded by `app.js`,
+so the first visit after an upgrade works even on a weak connection.
 
 ## Republishing from the app
 
 The app's publish step writes a complete `index.html`. If you republish, keep only the exported
 content block from the new file and paste it between the two `=====` comments in this `index.html`
 (or update the publish step to emit this shell). The data and script files are untouched by a
-republish.
+republish. Then release as above (`bump.js`, `check.js`).
 
 ## Progress and privacy
 
-Progress (must-know boxes, best scores, stars, missed questions, theme) lives only in the browser's
-`localStorage` on that device. "About" has a reset button.
+Progress (must-know boxes, best scores, stars, missed questions, theme, keypad settings) lives only in
+the browser's `localStorage` on that device. "About" has a reset button.
