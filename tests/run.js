@@ -1,17 +1,19 @@
 #!/usr/bin/env node
 /* Runs the browser checks. Needs Playwright with Chromium (npm i -D playwright; npx playwright install chromium).
-     node tests/run.js           stage, touch, nav and crawl from the file system, then the offline checks
-     node tests/run.js --http    the first four again through a local server, with the service worker active
+     node tests/run.js           stage, touch, nav, map and crawl from the file system, then the offline checks
+     node tests/run.js --http    the first five again through a local server, with the service worker active
      node tests/run.js nav       only the named suites
    stage    the play screen never moves, scrolls or resizes during a round, on seven screen sizes
    touch    keys act on finger-down, drags, two fingers, gap taps, type-ahead, vibration, mouse and keyboard
    nav      Back, Forward, reload, tabs, search, paused and resumed rounds, direct addresses
+   map      the formula map: every formula placed, drag, pinch, buttons, mouse and keys, into a lesson and back
    crawl    every screen reachable by links opens, has content, and does not overflow sideways
    offline  service worker: install, offline, stalled network, edits without a new version, new releases */
 const cp = require('child_process'), path = require('path');
 const { create } = require('./server.js');
 const args = process.argv.slice(2), http = args.includes('--http'), named = args.filter(a => a[0] !== '-');
-const BROWSER = ['stage', 'touch', 'nav', 'crawl'];
+const BROWSER = ['stage', 'touch', 'nav', 'map', 'crawl'];
+const LIMIT_MIN = 15; // the slowest suite takes about two minutes
 (async () => {
   const plan = [];
   (named.length ? named.filter(n => BROWSER.includes(n)) : BROWSER).forEach(n => plan.push({ name: n, file: n, env: {} }));
@@ -22,15 +24,18 @@ const BROWSER = ['stage', 'touch', 'nav', 'crawl'];
   for (const p of plan) {
     const env = Object.assign({}, process.env, p.env); if (!p.env.PM_BASE) delete env.PM_BASE;
     // not spawnSync: the local server lives in this process and has to keep answering
+    const t0 = Date.now();
     const r = await new Promise(done => {
-      const child = cp.spawn(process.execPath, [path.join(__dirname, p.file + '.js')], { env }); let out = '';
+      const child = cp.spawn(process.execPath, [path.join(__dirname, p.file + '.js')], { env }); let out = '', late = false;
+      const limit = setTimeout(() => { late = true; child.kill('SIGKILL'); }, LIMIT_MIN * 60000); // a suite that hangs must not hold up the rest
       child.stdout.on('data', d => { out += d; }); child.stderr.on('data', d => { out += d; });
-      child.on('close', code => done({ status: code, out })); child.on('error', e => done({ status: 2, out: out + e.message }));
+      child.on('close', code => { clearTimeout(limit); done({ status: late ? 3 : code, out, late }); }); child.on('error', e => { clearTimeout(limit); done({ status: 2, out: out + e.message }); });
     });
-    const out = r.out, m = /(\d+) passed, (\d+) failed/.exec(out);
+    const out = r.out, m = r.late ? null : /(\d+) passed, (\d+) failed/.exec(out), secs = Math.round((Date.now() - t0) / 1000);
     const fails = out.split('\n').filter(l => /^FAIL /.test(l));
-    rows.push({ name: p.name, ok: r.status === 0, text: m ? m[0] : 'did not finish (exit ' + r.status + ')' });
-    console.log((r.status === 0 ? 'ok    ' : 'FAILED') + '  ' + p.name.padEnd(14) + (m ? m[0] : 'did not finish (exit ' + r.status + ')'));
+    const text = m ? m[0] : r.late ? 'stopped after ' + LIMIT_MIN + ' minutes without finishing' : 'did not finish (exit ' + r.status + ')';
+    rows.push({ name: p.name, ok: r.status === 0, text });
+    console.log((r.status === 0 ? 'ok    ' : 'FAILED') + '  ' + p.name.padEnd(14) + text + '  (' + secs + ' s)');
     fails.forEach(l => console.log('          ' + l.slice(0, 300)));
     if (r.status !== 0 && !m) console.log(out.split('\n').slice(-12).join('\n'));
   }

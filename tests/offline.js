@@ -10,6 +10,10 @@ function copySite(name) {
   return d;
 }
 const versionOf = dir => (/var VERSION = '([^']+)'/.exec(fs.readFileSync(path.join(dir, 'sw.js'), 'utf8')) || [])[1];
+// what a release has to save: the page, every file the page loads by version, and the static files
+const VERSIONED = [...fs.readFileSync(path.join(REPO, 'index.html'), 'utf8').matchAll(/(?:src|href)="(assets\/[^"?]+)\?v=[^"]+"/g)].map(m => m[1]);
+const STATIC = ['manifest.webmanifest', 'assets/icon.svg', 'assets/icon-192.png', 'assets/icon-512.png', 'assets/apple-touch-icon.png'];
+const SAVED = 1 + VERSIONED.length + STATIC.length;
 const NEXT = copySite('next'); cp.execFileSync(process.execPath, ['tools/bump.js'], { cwd: NEXT, stdio: 'ignore' });
 const NOBUMP = copySite('nobump');
 fs.appendFileSync(path.join(NOBUMP, 'assets', 'app.js'), '\nwindow.__edited = 1;\n');
@@ -38,7 +42,16 @@ process.on('exit', () => { try { fs.rmSync(SITES, { recursive: true, force: true
   const cacheMap = page => page.evaluate(async () => { const out = {}; for (const k of await caches.keys()) { const c = await caches.open(k); out[k] = (await c.keys()).map(r => r.url.replace(location.origin + '/philomath-reference/', '')).sort(); } return out; });
   const appVersion = page => page.evaluate(() => window.PM && PM.version);
   const bar = page => page.evaluate(() => { const b = document.getElementById('updbar'); return !!b && getComputedStyle(b).display !== 'none'; });
-  async function waitVersion(page, v, ms) { const end = Date.now() + (ms || 10000); while (Date.now() < end) { if ((await swVersion(page)) === v) return true; await page.waitForTimeout(250); } return false; }
+  // Wait for release v to take over without talking to the worker it replaces. A message that
+  // reaches the old worker just as the browser stops it for the swap starts it again, and with a
+  // debugger attached (as it is here) the swap can then wait for minutes. Removing the old cache is
+  // the new worker's first act, so that is the sign to wait for; only then is it asked who it is.
+  async function waitVersion(page, v, ms) {
+    const end = Date.now() + (ms || 10000);
+    while (Date.now() < end) { const names = await page.evaluate(() => caches.keys()); if (names.length === 1 && names[0] === 'pmref-' + v) break; await page.waitForTimeout(200); }
+    while (Date.now() < end + 2500) { if ((await swVersion(page)) === v) return true; await page.waitForTimeout(250); }
+    return false;
+  }
   async function waitCaches(page, name, ms) { const end = Date.now() + (ms || 8000); let cm; while (Date.now() < end) { cm = await cacheMap(page); const k = Object.keys(cm); if (k.length === 1 && k[0] === name) return cm; await page.waitForTimeout(250); } return cm; }
   // a "next visit": a new tab, so nothing is left in the previous document's memory
   async function revisit(ctx, old, url, errors) { const page = await ctx.newPage(); page.on('pageerror', e => errors.push('pageerror: ' + e.message)); page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); }); await old.close(); await page.goto(url || srv.base); await page.waitForTimeout(700); return page; }
@@ -65,9 +78,9 @@ process.on('exit', () => { try { fs.rmSync(SITES, { recursive: true, force: true
     check('install | worker takes control of the first visit', await controlled(page));
     check('install | worker reports this release', (await swVersion(page)) === V1, await swVersion(page));
     const cm = await cacheMap(page), keys = Object.keys(cm);
-    const want = ['index.html'].concat(['app.css', 'app.js', 'mustknows.js', 'drills.js', 'questions.js', 'questions-verbal.js', 'play.js', 'practice.js'].map(a => 'assets/' + a + '?v=' + V1), ['manifest.webmanifest', 'assets/icon.svg', 'assets/icon-192.png', 'assets/icon-512.png', 'assets/apple-touch-icon.png']).sort();
+    const want = ['index.html'].concat(VERSIONED.map(a => a + '?v=' + V1), STATIC).sort();
     check('install | one cache named after the release', keys.length === 1 && keys[0] === 'pmref-' + V1, keys);
-    check('install | page, 8 versioned files and 5 static files are saved', JSON.stringify(cm[keys[0]]) === JSON.stringify(want), cm[keys[0]]);
+    check('install | the page, the ' + VERSIONED.length + ' versioned files it loads and ' + STATIC.length + ' static files are saved', VERSIONED.length >= 10 && VERSIONED.indexOf('assets/map.js') >= 0 && JSON.stringify(cm[keys[0]]) === JSON.stringify(want), cm[keys[0]]);
     check('install | no update bar on a current page', !(await bar(page)));
     check('install | page runs this release', (await appVersion(page)) === V1);
 
@@ -78,7 +91,7 @@ process.on('exit', () => { try { fs.rmSync(SITES, { recursive: true, force: true
     const nav = second.filter(l => l.path === '/philomath-reference/');
     check('revisit | the page is asked from the network once', nav.length === 1, nav);
     const assetHits = second.filter(l => /\?v=/.test(l.path));
-    check('revisit | versioned files are only revalidated (conditional requests)', assetHits.length === 8 && assetHits.every(l => l.cond), assetHits.map(l => l.path + (l.cond ? ' cond' : ' FULL')));
+    check('revisit | versioned files are only revalidated (conditional requests)', assetHits.length === VERSIONED.length && assetHits.every(l => l.cond), assetHits.map(l => l.path + (l.cond ? ' cond' : ' FULL')));
     check('revisit | still no update bar', !(await bar(page)));
 
     // ================= 2. offline =================
@@ -135,7 +148,7 @@ process.on('exit', () => { try { fs.rmSync(SITES, { recursive: true, force: true
     await page.locator('#updbar button').tap(); await page.waitForTimeout(800);
     check('new release | Reload brings the new release', (await appVersion(page)) === V2 && !(await bar(page)), await appVersion(page));
     const cm2 = await waitCaches(page, 'pmref-' + V2);
-    check('new release | the old cache is gone, the new one is complete', Object.keys(cm2).length === 1 && Object.keys(cm2)[0] === 'pmref-' + V2 && cm2['pmref-' + V2].length === 14, Object.keys(cm2).map(k => k + ':' + cm2[k].length));
+    check('new release | the old cache is gone, the new one is complete', Object.keys(cm2).length === 1 && Object.keys(cm2)[0] === 'pmref-' + V2 && cm2['pmref-' + V2].length === SAVED, Object.keys(cm2).map(k => k + ':' + cm2[k].length));
     srv.set('down');
     await page.goto('about:blank'); await page.goto(srv.base); await page.waitForTimeout(400);
     check('new release | offline it is the new release', (await appVersion(page)) === V2);
@@ -157,7 +170,7 @@ process.on('exit', () => { try { fs.rmSync(SITES, { recursive: true, force: true
     await page.waitForTimeout(300);
     check('reopen after release | no update bar, nothing to do', !(await bar(page)));
     const cm = await waitCaches(page, 'pmref-' + V2);
-    check('reopen after release | only the new cache remains and is complete', Object.keys(cm).length === 1 && cm['pmref-' + V2] && cm['pmref-' + V2].length === 14, Object.keys(cm).map(k => k + ':' + cm[k].length));
+    check('reopen after release | only the new cache remains and is complete', Object.keys(cm).length === 1 && cm['pmref-' + V2] && cm['pmref-' + V2].length === SAVED, Object.keys(cm).map(k => k + ':' + cm[k].length));
     // a release whose files do not all arrive must not replace a working one
     srv.root = REPO;
     srv.set('up', u => /assets\/play\.js/.test(u.pathname) ? 'down' : null);
@@ -165,7 +178,7 @@ process.on('exit', () => { try { fs.rmSync(SITES, { recursive: true, force: true
     await page.waitForTimeout(1500);
     check('broken download | a release that cannot be fetched completely is not installed', (await swVersion(page)) === V2 && srv.count(/play\.js/, 0) > 0 && srv.log.some(l => l.verdict === 'down'), await swVersion(page));
     const cm3 = await cacheMap(page);
-    check('broken download | nothing half-saved is left behind', Object.keys(cm3).length === 1 && cm3['pmref-' + V2].length === 14, Object.keys(cm3).map(k => k + ':' + cm3[k].length));
+    check('broken download | nothing half-saved is left behind', Object.keys(cm3).length === 1 && cm3['pmref-' + V2].length === SAVED, Object.keys(cm3).map(k => k + ':' + cm3[k].length));
     srv.set('down');
     await page.goto('about:blank'); await page.goto(srv.base); await page.waitForTimeout(400);
     check('broken download | the working release still opens offline', (await appVersion(page)) === V2);
