@@ -1,12 +1,13 @@
 /* Philomath Reference — core app.
    Router (history-aware, with its own scroll restoration), side navigation, home / section / page /
-   formula views, search, theme and the shared progress store. The game screen lives in play.js and
-   the must-knows and practice areas in practice.js; both register through window.PM.
+   formula views, search, theme and the shared progress store. The game screen lives in play.js, the
+   must-knows and practice areas in practice.js and the formula map in map.js; all register through
+   window.PM.
    Everything is plain ES5 so it runs in older phone browsers. */
 (function () {
 'use strict';
 
-var APP_VERSION = '2026-12-17.1'; // tools/bump.js keeps this, sw.js and the ?v= stamps in index.html in step
+var APP_VERSION = '2026-12-17.2'; // tools/bump.js keeps this, sw.js and the ?v= stamps in index.html in step
 
 var INDEX = JSON.parse(document.getElementById('search-index').textContent);
 var SECTIONS = JSON.parse(document.getElementById('sections-index').textContent);
@@ -272,8 +273,8 @@ function boot() {
 /* Where "up" leads from a screen (used by the header back button when there is nothing to go back to). */
 function parentOf(hash) {
   var m;
-  if ((m = hash.match(/^#\/(num|lin|log)\/([a-z0-9-]+)$/))) { var s = sectionOf(m[1], m[2]); return s ? '#/sec/' + m[1] + '/' + s.id : '#/'; }
-  if (/^#\/sec\//.test(hash) || /^#\/formulas/.test(hash) || hash === '#/about') return '#/';
+  if ((m = hash.match(/^#\/(num|lin|log)\/([a-z0-9-]+)(?:\/f\/[a-z0-9-]+)?$/))) { var s = sectionOf(m[1], m[2]); return s ? '#/sec/' + m[1] + '/' + s.id : '#/'; }
+  if (/^#\/sec\//.test(hash) || /^#\/formulas/.test(hash) || /^#\/map(\/|$)/.test(hash) || hash === '#/about') return '#/';
   if ((m = hash.match(/^#\/must\/(quiz|cards)\/([A-Z])$/))) return '#/must/g/' + m[2];
   if (/^#\/must\/.+/.test(hash)) return '#/must';
   if ((m = hash.match(/^#\/practice\/(drill|grid)\/([a-z0-9-]+)\/play$/))) return '#/practice/' + m[1] + '/' + m[2];
@@ -307,13 +308,14 @@ function buildNav() {
 function closeNav() { document.body.classList.remove('nav-open'); }
 function markActive(hash) {
   var links = document.querySelectorAll('nav#side a'), openDetails = null, any = false, i, a, on;
+  var here = hash.replace(/^(#\/(?:num|lin|log)\/[a-z0-9-]+)\/f\/[a-z0-9-]+$/, '$1'); // a lesson opened from the map is still that lesson
   for (i = 0; i < links.length; i++) {
-    a = links[i]; on = a.getAttribute('href') === hash;
+    a = links[i]; on = a.getAttribute('href') === here;
     a.classList.toggle('active', on);
     if (on) { any = true; openDetails = a.parentNode.tagName === 'DETAILS' ? a.parentNode : null; }
   }
   if (!any) { // deeper screens light up the area they belong to
-    var area = hash.indexOf('#/formulas') === 0 ? '#/formulas' : hash.indexOf('#/must') === 0 ? '#/must' : hash.indexOf('#/practice') === 0 ? '#/practice' : null;
+    var area = hash.indexOf('#/formulas') === 0 ? '#/formulas' : hash.indexOf('#/map') === 0 ? '#/map' : hash.indexOf('#/must') === 0 ? '#/must' : hash.indexOf('#/practice') === 0 ? '#/practice' : null;
     if (area) for (i = 0; i < links.length; i++) if (links[i].getAttribute('href') === area) links[i].classList.add('active');
   }
   var ds = document.querySelectorAll('nav#side details');
@@ -389,7 +391,7 @@ document.addEventListener('click', function (ev) {
 });
 
 /* ---------- views: home ---------- */
-var ext = {}; // hooks filled in by practice.js / play.js: homeMust(), homePractice(), related(), counts(), aboutPrefs()
+var ext = {}; // hooks filled in by practice.js, play.js and map.js: homeMust(), homePractice(), homeMap(), related(), counts(), aboutPrefs(), sheetMap(), pageMap()
 function featCard(href, icon, title, sub) {
   return h('a.card.feat', { href: href }, [h('span.big', icon), h('b', title), h('span', sub)]);
 }
@@ -400,10 +402,11 @@ route(/^#\/$/, function () {
     h('div.muted', pageCount + ' pages \u00b7 ' + formulaCount + ' formulas' + (c.must ? ' \u00b7 ' + c.must + ' must-knows' : '') + (c.questions ? ' \u00b7 ' + c.questions + ' practice questions' : '')),
     h('button.hsearch', { type: 'button', on: { click: openSearch } }, ['\uD83D\uDD0D', h('span', 'Search pages, formulas & must-knows')])
   ]);
-  var feats = h('div.cards');
+  var feats = h('div.cards.feats');
   feats.appendChild(featCard('#/must', '\u2713', 'Must-knows', ext.homeMust ? ext.homeMust() : 'The facts and rules to have cold on test day'));
   feats.appendChild(featCard('#/practice', '\u25B6', 'Practice', ext.homePractice ? ext.homePractice() : 'Speed drills and GMAT-style question sets'));
   feats.appendChild(featCard('#/formulas', '\u2605', 'Formula sheet', 'Every formula, what it is for, and where it lives'));
+  if (ext.homeMap) feats.appendChild(featCard('#/map', '\u25C8', 'Formula map', ext.homeMap()));
   pg.appendChild(feats);
   var recent = (Array.isArray(store.recent) ? store.recent : []).filter(function (k) { var m = k.match(/^(num|lin|log)\/([a-z0-9-]+)$/); return m && document.getElementById('tpl-' + m[1] + '-' + m[2]); });
   if (recent.length || store.lastPlay) {
@@ -438,13 +441,35 @@ route(/^#\/sec\/(num|lin|log)\/([^/]+)$/, function (realm, id) {
 });
 
 /* ---------- views: content page (templates exported from the app) ---------- */
-route(/^#\/(num|lin|log)\/([a-z0-9-]+)$/, function (realm, id) {
+/* A lesson opened from the formula map carries the formula in its address (#/num/<page>/f/<formula>)
+   and shows that formula in a box at the top, with the way back to the map. */
+function pinned(realm, id, slug) {
+  var t = document.getElementById('tpl-formulas'), row = t && t.content ? t.content.querySelector('#f-' + slug) : null;
+  var loc = row ? row.querySelector('.floc') : null;
+  if (!loc || loc.getAttribute('href') !== '#/' + realm + '/' + id) return null;
+  function part(sel) { var e = row.querySelector(sel); return e ? e.textContent : ''; }
+  return h('div.fpin', [
+    h('div.fpin-h', 'From the formula map'),
+    h('b', part('.fname')), h('div.fform', part('.fform')), h('div.fuse', part('.fuse')),
+    h('button.btn.sm', { type: 'button', on: { click: function () {
+      for (var i = sp - 1; i >= 0; i--) if (/^#\/map(\/|$)/.test(stack[i].h)) { history.go(i - sp); return; }
+      location.hash = '#/map/f/' + slug;
+    } } }, '\u2039 Back to the map')
+  ]);
+}
+route(/^#\/(num|lin|log)\/([a-z0-9-]+)(?:\/f\/([a-z0-9-]+))?$/, function (realm, id, slug) {
   var t = document.getElementById('tpl-' + realm + '-' + id);
   if (!t) return false;
   clear(view);
   view.appendChild(t.content.cloneNode(true));
   var pg = view.firstElementChild;
   var s = sectionOf(realm, id);
+  if (pg) {
+    var h1 = pg.querySelector('h1'), at = h1 ? h1.nextSibling : pg.firstChild;
+    var top = slug ? pinned(realm, id, slug) : null;
+    if (!top && ext.pageMap) top = ext.pageMap(realm, id);
+    if (top) pg.insertBefore(top, at);
+  }
   if (pg && s) {
     var idx = -1;
     for (var i = 0; i < s.pages.length; i++) if (s.pages[i].id === id) idx = i;
@@ -481,6 +506,7 @@ route(/^#\/formulas(?:\/([a-z0-9-]+))?$/, function (slug) {
   }
   var intro = pg.querySelector('h1').nextElementSibling;
   if (intro && intro.nextSibling) pg.insertBefore(chips, intro.nextSibling); else pg.appendChild(chips);
+  if (ext.sheetMap) { var mapBtn = ext.sheetMap(pg); if (mapBtn) pg.insertBefore(mapBtn, chips); }
   setTitle('Formula sheet');
   if (slug) {
     var row = document.getElementById('f-' + slug);

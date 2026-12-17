@@ -10,9 +10,9 @@
    - A new release (new VERSION) installs as a whole and takes over; the page shows "A new version
      is ready" only when it is older than the worker.
    tools/bump.js sets VERSION here, in assets/app.js and in index.html together. */
-var VERSION = '2026-12-17.1';
+var VERSION = '2026-12-17.2';
 var CACHE = 'pmref-' + VERSION;
-var ASSETS = ['assets/app.css', 'assets/app.js', 'assets/mustknows.js', 'assets/drills.js', 'assets/questions.js', 'assets/questions-verbal.js', 'assets/play.js', 'assets/practice.js'];
+var ASSETS = ['assets/app.css', 'assets/app.js', 'assets/mustknows.js', 'assets/drills.js', 'assets/questions.js', 'assets/questions-verbal.js', 'assets/play.js', 'assets/practice.js', 'assets/mapdata.js', 'assets/map.js'];
 var STATIC = ['manifest.webmanifest', 'assets/icon.svg', 'assets/icon-192.png', 'assets/icon-512.png', 'assets/apple-touch-icon.png'];
 var PAGE = './index.html';
 var SCOPE = new URL('./', self.location).pathname;

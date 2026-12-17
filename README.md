@@ -1,8 +1,8 @@
 # Philomath Reference
 
 A single-page GMAT study site built for the phone: the reference pages exported from the
-Philomath app, a formula sheet, a must-know list you can test yourself on, and practice drills
-and question sets. It is plain HTML, CSS and JavaScript with no build step, served from GitHub Pages.
+Philomath app, a formula sheet, a formula map that lays every formula out by topic, a must-know
+list you can test yourself on, and practice drills and question sets. It is plain HTML, CSS and JavaScript with no build step, served from GitHub Pages.
 
 ## What is where
 
@@ -17,14 +17,19 @@ and question sets. It is plain HTML, CSS and JavaScript with no build step, serv
 | `assets/questions-verbal.js` | Critical-reasoning and reading-comprehension question sets. |
 | `assets/play.js` | The play screen: the fixed full-screen stage, the on-screen keypad, touch handling, vibration and click sound, and the three players that run on it (rounds, grid games, flashcards). |
 | `assets/practice.js` | The must-knows and practice screens: hubs, set-up pages, question sets, progress. It starts games through `PM.play`. |
+| `assets/mapdata.js` | The formula map's data: which area and group each formula sits in, what each group connects to and why, each area's colour, and the order of the areas. |
+| `assets/map.js` | The formula map screen: layout, scrolling, pinch and button zoom, the remembered place, and the links to the map from the home screen, the formula sheet, the lessons, the side menu and search. |
 | `sw.js`, `manifest.webmanifest`, `assets/icon*.png` | Offline support and home-screen install. See "Releasing" below. |
 | `tools/bump.js` | Gives the site a new release version. Run it before every deploy. |
-| `tools/check.js` | Validates the data files and the release (versions, file lists, script order, syntax). Run it before every deploy. |
+| `tools/check.js` | Validates the data files (including the formula map) and the release (versions, file lists, script order, syntax). Run it before every deploy. |
 | `tests/` | Browser checks (Playwright, Chromium with touch emulation). Not loaded by the site. See "Tests" below. |
 
 ## Routes
 
 `#/` home · `#/sec/num/A` section · `#/num/remainders` page · `#/formulas` and `#/formulas/<slug>` ·
+`#/map` (the formula map where you last left it), `#/map/r/<area>`, `#/map/f/<formula>` and
+`#/map/p/<page>` (opened on an area, on one formula, or on all formulas of a lesson) ·
+`#/num/<page>/f/<formula>` (a lesson opened from the map, with that formula shown on top) ·
 `#/must`, `#/must/g/<group>`, `#/must/cards/<scope>`, `#/must/quiz/<scope>` (scope is a group letter,
 `all` or `weak`) · `#/practice`, `#/practice/drill/<id>` (settings) and `#/practice/drill/<id>/play`, `#/practice/grid/<id>` and
 `#/practice/grid/<id>/play`, `#/practice/set/<id>`, `#/practice/mixed`, `#/practice/missed` · `#/about`.
@@ -42,6 +47,36 @@ Forward, a new screen, a tab or a reload, and restores the scroll position of sc
 Each tab remembers its last screen; tapping the active tab goes to its first screen. The header shows
 a back button on every screen that has a parent. Search replaces the header row instead of adding
 one, and closing it puts back exactly what was underneath.
+
+## The formula map
+
+`#/map` is one large sheet that holds every formula of the formula sheet, grouped into 25 coloured
+areas (counting, overlapping sets, rates, …). You move around it like a map: drag in any direction,
+pinch or use the buttons to zoom, tap an area's name on the zoomed-out map to open it, and tap a
+formula to open the lesson that teaches it. The lesson then shows that formula in a box on top with
+a button back to the map, and the map is where you left it.
+
+- **Data.** The formula sheet in `index.html` stays the only source of names, formula text and
+  lesson links. `assets/mapdata.js` only says where a formula sits (`regions` → `groups` → `f`),
+  what a group connects to in other areas and why (`see`), each area's colour (`hue`), and one
+  chain through all areas in which neighbours are related (`order`).
+- **Layout.** Every area is the same width. The chain is cut into columns of even height, as many
+  as let the whole map show largest on the screen at hand (about 6 on a phone, 12 on a wide
+  screen), and every other column runs upward, so neighbours in the chain always touch.
+- **Moving and zooming.** Moving is the browser's own two-way scrolling, so it has the phone's
+  normal momentum. Zoom is a CSS scale on the sheet; a wrapper is resized to match so the scroll
+  range stays right, and the point under the fingers is kept in place by adjusting the scroll
+  position. Below 42% the cards give way to the area names. A pinch zooms the map wherever on the
+  map screen the two fingers land, the chips and the buttons included, and never the page itself
+  (`touch-action` on `.fm-stage`).
+- **Remembered place.** A place is an area plus a position inside it and the zoom, which stays
+  true when the number of columns changes (turning the phone). It is kept per history entry, so
+  Back, Forward, a reload and closing the search return to exactly what that screen showed, and
+  once more as "the last place", which is where a new visit to `#/map` starts.
+- **Ways in.** `map.js` adds its own links through hooks in `app.js` (`PM.ext.homeMap`, `sheetMap`,
+  `pageMap`): the home card, a "Map" link on every row of the formula sheet, a link from each
+  lesson to its formulas, the side menu entry, and the areas in search. Without `map.js` none of
+  them appear.
 
 ## Round formats
 
@@ -100,6 +135,22 @@ reasoning and reading questions carry the argument or passage in `p`; consecutiv
 with the same `p` show the passage collapsed after the first one. Question ids must be unique across
 every set because they are used to remember misses.
 
+**A formula on the map.** When the exported formula sheet gains a formula, `check.js` reports it
+as "on the sheet but not on the map". Add its slug (the row's id without `f-`) to the `f` list of
+the group it belongs to in `assets/mapdata.js`:
+
+```js
+{ t: 'Two groups', n: 'Adding the two group totals counts the overlap twice, so subtract it once.',
+  f: ['two-overlapping-sets', 'overlapping-sets-only-form'],
+  see: [['and-or-rules', 'the or rule in probability removes the same overlap']] }
+```
+
+`t` is the group's heading, `n` one line on how its formulas fit together, and each `see` entry
+names a formula in **another** area with a short reason (64 characters at most). A new area needs
+an `id`, `title`, `short` (the label on the zoomed-out map; `\u00AD` marks where a long word may
+break), a `hue` no other area uses, a `blurb`, and a place in `order` next to the areas it relates
+to. `check.js` verifies that every formula is placed exactly once and that every link resolves.
+
 **A drill** is a `drill(id, title, subtitle, sectionLetter, opts, generator)` call in `assets/drills.js`.
 The generator receives the chosen settings and returns either `num(q, answer, distractors, explanation, {unit, neg, tol})`
 for a typed numeric answer (converted to multiple choice automatically when the player picks that mode) or
@@ -147,12 +198,14 @@ suite. It needs Playwright (`npm i -D playwright`, then `npx playwright install 
 | `stage` | On seven screen sizes the play screen cannot scroll, fills the screen, and the keypad, display and action key stay on exactly the same pixels through a whole round. |
 | `touch` | Keys act on finger-down, drags do not scroll, two fingers both count, gap taps reach the nearer key, type-ahead works, vibration fires as set, mouse and keyboard work. |
 | `nav` | Back, Forward and reload restore scroll; tabs remember their screen; search; paused and resumed rounds; game addresses opened directly. |
-| `crawl` | Every screen reachable by links opens with content and no sideways overflow. |
+| `map` | The formula map: all 342 formulas placed once, 25 areas in 25 colours; one-finger scrolling, pinch zoom around the fingers (from the chips and buttons too, and never of the page itself), buttons, mouse, wheel and keys; a formula opens its lesson and Back returns to the same spot; the links in from the home screen, the sheet, the lessons, the side menu and search; six screen sizes. |
+| `crawl` | Every screen reachable by links (about 1,080, including every formula's place on the map and every lesson opened from it) opens with content and no sideways overflow. |
 | `offline` | Service worker: what a release saves, offline use, a stalled network, files edited without a new version, a new release arriving. |
 
-`node tests/run.js --http` repeats the first four through a local server with the service worker
+`node tests/run.js --http` repeats the first five through a local server with the service worker
 active. `node tests/run.js nav` runs only the suites named. The checks run in Chromium only, so
-anything specific to iPhone Safari (its switch haptic, its toolbars) still needs a look on a phone.
+anything specific to iPhone Safari (its switch haptic, its toolbars, how its pinch and momentum
+feel on the map) still needs a look on a phone.
 
 ## Republishing from the app
 

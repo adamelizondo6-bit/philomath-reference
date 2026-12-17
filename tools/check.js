@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /* Validates the site before a release. Run: node tools/check.js
    Data: unique ids, choice counts, answer indexes, explanations, links that resolve to real pages
-   or formula rows, must-know groups and distractor pools, drill and grid generators.
+   or formula rows, must-know groups and distractor pools, drill and grid generators, and the
+   formula map (every formula on the sheet placed exactly once, every link real).
    Release: every script parses, the version is the same in sw.js, assets/app.js and index.html,
    the page and the service worker list the same files, the scripts load in a working order, and the
    version was raised if anything changed since the last push. Exits non-zero on error. */
@@ -93,6 +94,55 @@ D.forEach(function (d) {
   }
 });
 
+/* formula map: the sheet is the source of the formulas, the map only places and links them */
+var FM = load('mapdata.js').FMAP, mapStats = { placed: 0, groups: 0, links: 0 };
+(function () {
+  if (!FM || !Array.isArray(FM.regions) || !Array.isArray(FM.order)) { err('mapdata.js: FMAP needs regions and order'); return; }
+  var rowPage = {}; // formula slug -> the lesson its sheet row opens
+  html.split('<div class="frow" id="f-').slice(1).forEach(function (chunk) {
+    var slug = chunk.slice(0, chunk.indexOf('"')), m = /class="floc" href="([^"]+)"/.exec(chunk);
+    rowPage[slug] = m ? m[1] : '';
+  });
+  var rid = {}, hue = {}, at = {}, inOrder = {};
+  FM.regions.forEach(function (r) {
+    var name = 'map area ' + r.id;
+    if (!/^[a-z]+$/.test(r.id || '')) err(name + ': id must be lower-case letters');
+    if (rid[r.id]) err(name + ': duplicate id'); rid[r.id] = true;
+    if (!r.title || !r.short || !r.blurb) err(name + ': needs title, short and blurb');
+    if (!(r.hue >= 0 && r.hue < 360) || r.hue !== Math.round(r.hue)) err(name + ': hue must be a whole number from 0 to 359');
+    else { if (hue[r.hue]) err(name + ': shares hue ' + r.hue + ' with ' + hue[r.hue]); hue[r.hue] = r.id; }
+    if (!Array.isArray(r.groups) || !r.groups.length) { err(name + ': needs at least one group'); return; }
+    r.groups.forEach(function (g) {
+      mapStats.groups++;
+      if (!g.t || !g.n) err(name + ': a group needs a heading (t) and a note (n)');
+      if (!Array.isArray(g.f) || !g.f.length) err(name + ' / ' + g.t + ': needs at least one formula');
+      (g.f || []).forEach(function (sl) {
+        if (!frow[sl]) { err(name + ' / ' + g.t + ': no formula "' + sl + '" on the sheet'); return; }
+        if (at[sl]) err('formula "' + sl + '" is placed twice: ' + at[sl] + ' and ' + r.id); else { at[sl] = r.id; mapStats.placed++; }
+        var m = /^#\/(num|lin|log)\/([a-z0-9-]+)$/.exec(rowPage[sl] || '');
+        if (!m || !tpl[m[1] + '-' + m[2]]) err('formula "' + sl + '": its sheet row has no lesson to open (' + (rowPage[sl] || 'no link') + ')');
+      });
+    });
+  });
+  FM.regions.forEach(function (r) { // links, once every formula has its area
+    r.groups.forEach(function (g) {
+      var seen = {};
+      (g.see || []).forEach(function (l) {
+        var name = 'map area ' + r.id + ' / ' + g.t + ': link to "' + (l && l[0]) + '"';
+        mapStats.links++;
+        if (!Array.isArray(l) || l.length !== 2 || !l[1]) { err(name + ' needs [formula, reason]'); return; }
+        if (!frow[l[0]] || !at[l[0]]) err(name + ' does not lead to a formula on the map');
+        else if (at[l[0]] === r.id) err(name + ' stays inside its own area; links are for other areas');
+        if (seen[l[0]]) err(name + ' is listed twice'); seen[l[0]] = true;
+        if (l[1].length > 64) err(name + ': the reason is longer than 64 characters');
+      });
+    });
+  });
+  Object.keys(frow).forEach(function (sl) { if (!at[sl]) err('formula "' + sl + '" is on the sheet but not on the map (add it to a group in assets/mapdata.js)'); });
+  FM.order.forEach(function (id) { if (!rid[id]) err('map order: unknown area ' + id); if (inOrder[id]) err('map order: ' + id + ' appears twice'); inOrder[id] = true; });
+  FM.regions.forEach(function (r) { if (!inOrder[r.id]) err('map order: area ' + r.id + ' is missing'); });
+})();
+
 /* ---------- release checks ---------- */
 var vm = require('vm'), cp = require('child_process');
 function read(f) { return fs.readFileSync(path.join(root, f), 'utf8'); }
@@ -128,6 +178,7 @@ var scripts = refs.filter(function (r) { return /\.js$/.test(r.file); }).map(fun
 function before(a, b) { var i = scripts.indexOf(a), j = scripts.indexOf(b); if (i < 0 || j < 0 || i > j) err('index.html: ' + a + ' has to load before ' + b); }
 if (scripts[0] !== 'app.js') err('index.html: app.js has to be the first script');
 ['mustknows.js', 'drills.js', 'questions.js', 'questions-verbal.js', 'play.js'].forEach(function (f) { before(f, 'practice.js'); });
+before('mapdata.js', 'map.js');
 ['sw.js', 'tools/bump.js'].concat(fs.readdirSync(path.join(root, 'assets')).filter(function (f) { return /\.js$/.test(f); }).map(function (f) { return 'assets/' + f; })).forEach(function (f) {
   try { new vm.Script(read(f).replace(/^#!.*/, ''), { filename: f }); } catch (e) { err(f + ' does not parse: ' + e.message); }
 });
@@ -151,6 +202,7 @@ fs.readdirSync(path.join(root, 'assets')).forEach(function (f) {
 console.log('must-knows: ' + mk.items.length + ' items in ' + mk.groups.length + ' groups');
 console.log('questions: ' + total + ' in ' + sets.length + ' sets');
 console.log('drills: ' + D.length + ' \u00b7 grids: ' + G.length);
+console.log('formula map: ' + mapStats.placed + ' of ' + Object.keys(frow).length + ' formulas in ' + (FM && FM.regions ? FM.regions.length : 0) + ' areas \u00b7 ' + mapStats.groups + ' groups \u00b7 ' + mapStats.links + ' links');
 if (thin.length) console.log('drills with fewer than 10 different questions on default settings (rounds repeat some): ' + thin.join(', '));
 console.log('release: version ' + swVer + ' \u00b7 ' + refs.length + ' versioned files \u00b7 ' + swStatic.length + ' static files');
 if (errors.length) { console.log('\nERRORS (' + errors.length + '):'); errors.forEach(function (e) { console.log(' - ' + e); }); process.exit(1); }
