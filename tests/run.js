@@ -1,18 +1,19 @@
 #!/usr/bin/env node
 /* Runs the browser checks. Needs Playwright with Chromium (npm i -D playwright; npx playwright install chromium).
-     node tests/run.js           stage, touch, nav, map and crawl from the file system, then the offline checks
-     node tests/run.js --http    the first five again through a local server, with the service worker active
+     node tests/run.js           stage, touch, nav, filters, map and crawl from the file system, then the offline checks
+     node tests/run.js --http    the first six again through a local server, with the service worker active
      node tests/run.js nav       only the named suites
    stage    the play screen never moves, scrolls or resizes during a round, on seven screen sizes
    touch    keys act on finger-down, drags, two fingers, gap taps, type-ahead, vibration, mouse and keyboard
    nav      Back, Forward, reload, tabs, search, paused and resumed rounds, direct addresses
+   filters  every chip on every game's set-up page: what is lit is what the round asks
    map      the formula map: every formula placed, drag, pinch, buttons, mouse and keys, into a lesson and back
    crawl    every screen reachable by links opens, has content, and does not overflow sideways
    offline  service worker: install, offline, stalled network, edits without a new version, new releases */
 const cp = require('child_process'), path = require('path');
 const { create } = require('./server.js');
 const args = process.argv.slice(2), http = args.includes('--http'), named = args.filter(a => a[0] !== '-');
-const BROWSER = ['stage', 'touch', 'nav', 'map', 'crawl'];
+const BROWSER = ['stage', 'touch', 'nav', 'filters', 'map', 'crawl'];
 const LIMIT_MIN = 15; // the slowest suite takes about two minutes
 (async () => {
   const plan = [];

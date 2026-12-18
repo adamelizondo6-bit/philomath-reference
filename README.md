@@ -12,7 +12,7 @@ list you can test yourself on, and practice drills and question sets. It is plai
 | `assets/app.css` | All styles. Dark mode is `html[data-theme="dark"]`, chosen from the saved preference or the system setting. |
 | `assets/app.js` | Router (history, scroll positions, tabs, header back button), side navigation (built from the sections index), home, section, page and formula views, search, theme and the shared progress store (`localStorage` key `pmref.v1`). |
 | `assets/mustknows.js` | The must-know items, grouped by section letter. |
-| `assets/drills.js` | Drill generators and grid games. Every answer is computed, so keys cannot be wrong. Each drill declares `opts` (round length, typed vs multiple choice, ranges, question kinds) that the settings page renders. |
+| `assets/drills.js` | Drill generators and grid games. Every answer is computed, so keys cannot be wrong. Each drill declares `opts` (round length, typed vs multiple choice, ranges, question types) that the set-up page shows as rows of chips, and its generator follows every one of them. |
 | `assets/questions.js` | Problem-solving and data-sufficiency question sets. |
 | `assets/questions-verbal.js` | Critical-reasoning and reading-comprehension question sets. |
 | `assets/play.js` | The play screen: the fixed full-screen stage, the on-screen keypad, touch handling, vibration and click sound, and the three players that run on it (rounds, grid games, flashcards). |
@@ -21,7 +21,7 @@ list you can test yourself on, and practice drills and question sets. It is plai
 | `assets/map.js` | The formula map screen: layout, scrolling, pinch and button zoom, the remembered place, and the links to the map from the home screen, the formula sheet, the lessons, the side menu and search. |
 | `sw.js`, `manifest.webmanifest`, `assets/icon*.png` | Offline support and home-screen install. See "Releasing" below. |
 | `tools/bump.js` | Gives the site a new release version. Run it before every deploy. |
-| `tools/check.js` | Validates the data files (including the formula map) and the release (versions, file lists, script order, syntax). Run it before every deploy. |
+| `tools/check.js` | Validates the data files (including the formula map), that every drill follows its options, and the release (versions, file lists, script order, syntax). Run it before every deploy. |
 | `tests/` | Browser checks (Playwright, Chromium with touch emulation). Not loaded by the site. See "Tests" below. |
 
 ## Routes
@@ -86,6 +86,28 @@ Must-knows page. Question sets have two switches on the Practice page: feedback 
 only at the end (exam mode, with a full review), and a 2:00-per-question clock that can be shown or
 enforced. All of this is handled by `PM.play.round` in `assets/play.js` through its `limit`,
 `deferred`, `pace` and `strict` options.
+
+## Choosing what a game asks
+
+Every drill and grid game opens on a set-up page with one row of chips per option. What is lit is
+what the round asks.
+
+- A row where one value applies (Round, Up to, Ask for, Answers) always has exactly one chip lit.
+- A row where several can apply (Question types, Tables, Bases, Divisors) starts on **All**. A tap
+  picks a chip, so the first tap means "only this one". More taps add chips, a tap on a lit chip
+  drops it, and **All** clears the picks. With nothing picked the round draws from all of them.
+- A row is shown only while it changes something. "Answers" goes away while every chosen question
+  type is answered with buttons anyway, "List length" while no chosen question has a list, and
+  "Tables" offers only the tables up to the chosen limit. A row that can change sits below the row
+  that changes it, so a chip never moves under the finger.
+- A choice is saved as it is made, per game (`dopts` in the progress store). Only the picks are
+  stored; `DRILL_UTIL.settings` in `drills.js` turns them into the complete settings a generator
+  gets, where a pick-many option is always a non-empty list. The chips repaint in place, so the
+  page does not jump.
+
+Up to release 2026-12-17.2 a pick-many row lit every chip and a tap switched one off. Picks saved
+under that rule are dropped once (`optsRule` in the store), except the tables of the times-table
+drill, which already worked by picking.
 
 ## The play screen
 
@@ -154,9 +176,20 @@ to. `check.js` verifies that every formula is placed exactly once and that every
 **A drill** is a `drill(id, title, subtitle, sectionLetter, opts, generator)` call in `assets/drills.js`.
 The generator receives the chosen settings and returns either `num(q, answer, distractors, explanation, {unit, neg, tol})`
 for a typed numeric answer (converted to multiple choice automatically when the player picks that mode) or
-`mc(q, correct, distractors, explanation)` for a choice-only question. Options come from `pickOpt`, `multiOpt`
-and `kindsOpt`; `N_OPT` and `MODE_OPT` are the shared round-length and answer-mode settings. A grid game is a
+`mc(q, correct, distractors, explanation)` for a choice-only question. A grid game is a
 `grid(...)` call returning `{ q, cols, mode: 'select' | 'fill', cells, targets, exp }`.
+
+Options come from `pickOpt` (one value, with a default), and `multiOpt` and `kindsOpt` (any number
+of values; nothing picked means all, so the generator always gets a non-empty list). `N_OPT` and
+`MODE_OPT` are the shared round and answer-mode rows; `modeOpt` is the answer-mode row for a drill
+in which some question types always use buttons. An option may carry `allow(s)` (the values on
+offer, given the rows above it), `when(s)` (false while the row would change nothing) and
+`hint(s)` (a line of small print under the chips).
+
+A generator has to follow every option in every type of question it asks. `tests/drillspec.js`
+proves that by reading questions back from their text, so a new drill needs an entry there: how to
+tell its question types apart, and a rule for each option that is not a question type. Until then
+`check.js` and the `filters` suite report its questions as unknown.
 
 ## Releasing
 
@@ -198,11 +231,12 @@ suite. It needs Playwright (`npm i -D playwright`, then `npx playwright install 
 | `stage` | On seven screen sizes the play screen cannot scroll, fills the screen, and the keypad, display and action key stay on exactly the same pixels through a whole round. |
 | `touch` | Keys act on finger-down, drags do not scroll, two fingers both count, gap taps reach the nearer key, type-ahead works, vibration fires as set, mouse and keyboard work. |
 | `nav` | Back, Forward and reload restore scroll; tabs remember their screen; search; paused and resumed rounds; game addresses opened directly. |
+| `filters` | What is lit on a set-up page is what the round asks. About 730 combinations of settings, 200 questions each, read back one by one; about 980 taps on every chip of all 30 set-up pages, with the page checked against the settings after each; every round format, Play again, a reload and a round that was quit; picks saved by older releases, damaged saved data, the must-know quiz options, a 320 px screen. |
 | `map` | The formula map: all 342 formulas placed once, 25 areas in 25 colours; one-finger scrolling, pinch zoom around the fingers (from the chips and buttons too, and never of the page itself), buttons, mouse, wheel and keys; a formula opens its lesson and Back returns to the same spot; the links in from the home screen, the sheet, the lessons, the side menu and search; six screen sizes. |
 | `crawl` | Every screen reachable by links (about 1,080, including every formula's place on the map and every lesson opened from it) opens with content and no sideways overflow. |
 | `offline` | Service worker: what a release saves, offline use, a stalled network, files edited without a new version, a new release arriving. |
 
-`node tests/run.js --http` repeats the first five through a local server with the service worker
+`node tests/run.js --http` repeats the first six through a local server with the service worker
 active. `node tests/run.js nav` runs only the suites named. The checks run in Chromium only, so
 anything specific to iPhone Safari (its switch haptic, its toolbars, how its pinch and momentum
 feel on the map) still needs a look on a phone.

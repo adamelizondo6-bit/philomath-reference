@@ -7,7 +7,7 @@
 (function () {
 'use strict';
 
-var APP_VERSION = '2026-12-17.2'; // tools/bump.js keeps this, sw.js and the ?v= stamps in index.html in step
+var APP_VERSION = '2026-12-18.1'; // tools/bump.js keeps this, sw.js and the ?v= stamps in index.html in step
 
 var INDEX = JSON.parse(document.getElementById('search-index').textContent);
 var SECTIONS = JSON.parse(document.getElementById('sections-index').textContent);

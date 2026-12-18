@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /* Validates the site before a release. Run: node tools/check.js
    Data: unique ids, choice counts, answer indexes, explanations, links that resolve to real pages
-   or formula rows, must-know groups and distractor pools, drill and grid generators, and the
-   formula map (every formula on the sheet placed exactly once, every link real).
+   or formula rows, must-know groups and distractor pools, drill and grid generators and their
+   option rows (every chip is followed by the questions), and the formula map (every formula on
+   the sheet placed exactly once, every link real).
    Release: every script parses, the version is the same in sw.js, assets/app.js and index.html,
    the page and the service worker list the same files, the scripts load in a working order, and the
    version was raised if anything changed since the last push. Exits non-zero on error. */
@@ -49,20 +50,48 @@ sets.forEach(function (s) {
     if (!linkOk(q.l)) err(q.id + ': bad link ' + q.l);
   });
 });
-/* drills and grids: generate with default settings and with random settings */
+/* drills and grids: the option rows, then questions generated with nothing picked and with random picks */
 var DW = load('drills.js'), D = DW.DRILLS, G = DW.GRIDS, U = DW.DRILL_UTIL, dids = {};
+var spec = require('../tests/drillspec.js'); // reads a question back: its type and its numbers
+/* The settings a round would get: nothing picked on the set-up page, or a random pick on every row. */
 function resolve(def, random) {
-  var s = {};
-  def.opts.forEach(function (o) {
-    if (o.type === 'multi') { var v = o.def.slice(); if (random) { v = o.values.filter(function () { return Math.random() < 0.5; }); if (!v.length && !o.any) v = [o.values[Math.floor(Math.random() * o.values.length)]]; } s[o.key] = v; }
-    else s[o.key] = random ? o.values[Math.floor(Math.random() * o.values.length)] : o.def;
+  var saved = {};
+  if (random) def.opts.forEach(function (o) {
+    saved[o.key] = o.type === 'multi' ? o.values.filter(function () { return Math.random() < 0.5; }) : o.values[Math.floor(Math.random() * o.values.length)];
   });
-  return s;
+  return U.settings(def, saved);
+}
+function optsOk(def, name) {
+  var keys = {};
+  if (!Array.isArray(def.opts)) return;
+  def.opts.forEach(function (o, i) {
+    var at = name + ', option ' + (o.key || i);
+    if (!o.key || !o.label) err(at + ': needs a key and a label');
+    if (keys[o.key]) err(at + ': the key is used twice'); keys[o.key] = true;
+    if (!Array.isArray(o.values) || o.values.length < 2 || new Set(o.values).size !== o.values.length) { err(at + ': needs at least two different values'); return; }
+    if (o.labels && (o.labels.length !== o.values.length || new Set(o.labels).size !== o.labels.length)) err(at + ': needs one label per value, all different');
+    if (o.type === 'multi') { if ('def' in o || 'any' in o) err(at + ': a pick-many row has no default; nothing picked means all'); }
+    else if (o.values.indexOf(o.def) < 0) err(at + ': the default is not one of its values');
+    ['allow', 'when', 'hint'].forEach(function (f) { if (o[f] != null && typeof o[f] !== 'function') err(at + ': ' + f + ' must be a function'); });
+  });
+  var mi = def.opts.map(function (o) { return o.key; }).indexOf('mode');
+  if (mi >= 0 && mi !== def.opts.length - 1) err(name + ': the "Answers" row has to come last, so that it never moves the row being tapped');
+  for (var t = 0; t < 60; t++) { // whatever was saved, the settings are complete and on offer
+    var s = resolve(def, t > 0), part = {};
+    for (var i = 0; i < def.opts.length; i++) {
+      var o = def.opts[i], off = U.offered(o, part), v = s[o.key];
+      if (!off.length || off.some(function (x) { return o.values.indexOf(x) < 0; })) { err(name + ', option ' + o.key + ': offers ' + JSON.stringify(off) + ' with ' + JSON.stringify(part)); return; }
+      if (o.type === 'multi' ? !Array.isArray(v) || !v.length || v.some(function (x) { return off.indexOf(x) < 0; }) : off.indexOf(v) < 0) { err(name + ', option ' + o.key + ': settings came out as ' + JSON.stringify(v)); return; }
+      part[o.key] = v;
+    }
+  }
 }
 function badText(t) { return /NaN|undefined|Infinity/.test(t); }
 D.forEach(function (d) {
   if (dids[d.id]) err('duplicate drill id ' + d.id); dids[d.id] = true;
   if (!d.title || !d.sec || !Array.isArray(d.opts)) err('drill ' + d.id + ': missing title/sec/opts');
+  if (!spec.known(d.id)) err('drill ' + d.id + ': tests/drillspec.js cannot read its questions back yet, so its options are unchecked');
+  optsOk(d, 'drill ' + d.id);
   for (var i = 0; i < 400; i++) {
     var s = resolve(d, i > 0), q;
     try { q = d.gen(s); } catch (e) { err('drill ' + d.id + ' threw with ' + JSON.stringify(s) + ': ' + e.message); break; }
@@ -76,11 +105,33 @@ D.forEach(function (d) {
 });
 G.forEach(function (g) {
   if (dids[g.id]) err('duplicate grid id ' + g.id); dids[g.id] = true;
+  optsOk(g, 'grid ' + g.id);
   for (var i = 0; i < 100; i++) {
     var s = resolve(g, i > 0), q = g.gen(s);
     var ok = q.cells.length > 0 && q.cols > 0 && (q.mode === 'select' ? q.targets > 0 && q.cells.filter(function (c) { return c.target; }).length === q.targets : q.cells.filter(function (c) { return 'ans' in c; }).length === q.targets);
     if (!ok) { err('grid ' + g.id + ' produced a bad grid with ' + JSON.stringify(s)); break; }
+    var off = spec.judgeGrid(g.id, s, { q: q.q, cols: q.cols, targets: q.targets, heads: q.cells.filter(function (c) { return c.head && /^\d+$/.test(c.show); }).map(function (c) { return +c.show; }) });
+    if (off.length) { err('grid ' + g.id + ' does not follow its options with ' + JSON.stringify(s) + ': ' + off[0]); break; }
   }
+});
+/* The filters: with nothing picked, with each chip on its own and with random mixes, every question
+   follows the settings and everything that was chosen gets asked. (tests/filters.js does the same
+   through the set-up pages in a browser.) */
+var filterRuns = 0;
+D.forEach(function (d) {
+  if (!Array.isArray(d.opts)) return;
+  var saves = [{}], rows = d.opts.filter(function (o) { return o.key !== 'round' && o.key !== 'mode'; });
+  rows.forEach(function (o) { o.values.forEach(function (v) { var sv = {}; sv[o.key] = o.type === 'multi' ? [v] : v; saves.push(sv); }); });
+  for (var t = 0; t < 8; t++) { var mix = {}; rows.forEach(function (o) { mix[o.key] = o.type === 'multi' ? o.values.filter(function () { return Math.random() < 0.4; }) : o.values[Math.floor(Math.random() * o.values.length)]; }); saves.push(mix); }
+  saves.some(function (sv) {
+    var s = U.settings(d, sv), was = JSON.stringify(s), qs = [];
+    try { for (var i = 0; i < 300; i++) qs.push(d.gen(s).q); } catch (e) { return true; } // reported above
+    filterRuns++;
+    var bad = spec.judge(d.id, s, qs, true);
+    if (JSON.stringify(s) !== was) bad.unshift('the generator changed its settings');
+    if (bad.length) err('drill ' + d.id + ' does not follow its options with ' + JSON.stringify(sv) + ': ' + bad[0] + (bad.length > 1 ? ' (and ' + (bad.length - 1) + ' more)' : ''));
+    return bad.length > 0;
+  });
 });
 /* a round must be able to follow one question with a different one, whatever is switched on */
 function rawKey(q) { return q.q + (q.choices ? '\u0001' + q.choices.slice().sort().join('\u0001') : ''); }
@@ -201,7 +252,7 @@ fs.readdirSync(path.join(root, 'assets')).forEach(function (f) {
 
 console.log('must-knows: ' + mk.items.length + ' items in ' + mk.groups.length + ' groups');
 console.log('questions: ' + total + ' in ' + sets.length + ' sets');
-console.log('drills: ' + D.length + ' \u00b7 grids: ' + G.length);
+console.log('drills: ' + D.length + ' \u00b7 grids: ' + G.length + ' \u00b7 filters: ' + filterRuns + ' settings followed by 300 questions each');
 console.log('formula map: ' + mapStats.placed + ' of ' + Object.keys(frow).length + ' formulas in ' + (FM && FM.regions ? FM.regions.length : 0) + ' areas \u00b7 ' + mapStats.groups + ' groups \u00b7 ' + mapStats.links + ' links');
 if (thin.length) console.log('drills with fewer than 10 different questions on default settings (rounds repeat some): ' + thin.join(', '));
 console.log('release: version ' + swVer + ' \u00b7 ' + refs.length + ' versioned files \u00b7 ' + swStatic.length + ' static files');

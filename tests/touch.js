@@ -219,7 +219,7 @@ const SPY_SWITCH = () => {
   // ---------- 9. big choice buttons (yes / no and four short answers) ----------
   {
     const { ctx, page, cdp, errors } = await open(browser, VP);
-    await startDrill(page, 'primes', { dopts: { primes: { kinds: ['isprime'] } } });
+    await startDrill(page, 'primes', { optsRule: 2, dopts: { primes: { kinds: ['isprime'] } } });
     const it = await cur(page, 0);
     const cls = await page.evaluate(() => document.querySelector('.s-bot').className + ' / ' + document.querySelector('.s-bigc').className);
     check('yes/no questions use two big buttons in the pad area', /t-mc/.test(cls) && /two/.test(cls) && it.c.length === 2, cls);

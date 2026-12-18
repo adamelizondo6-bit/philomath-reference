@@ -3,7 +3,8 @@
      num(): { kind:'num', q, ans (number), cands (distractors for multiple-choice mode), exp, unit, neg, tol, big }
      mc():  { kind:'mc',  q, choices (4 strings), ans (index), exp, big }
    Every answer is computed, so keys are correct by construction. `opts` describe the settings
-   the player can change (round length, typed vs multiple choice, ranges, question kinds).
+   the player can change (round length, typed vs multiple choice, ranges, question kinds); a
+   generator must honour every one of them in every kind of question it can ask.
    A grid game is { id, title, sub, sec, opts, gen(settings) } returning { q, cols, mode, cells, exp }. */
 (function () {
 'use strict';
@@ -71,23 +72,63 @@ function display(item, v) {
 }
 function toChoice(item) { return mc(item.q, item.ans, item.cands, item.exp, { fmt: function (v) { return display(item, v); }, big: item.big, nonneg: !item.neg }); }
 
-/* ---------- option descriptors ---------- */
+/* ---------- option descriptors ----------
+   pickOpt: one value at a time. multiOpt: any number of values, and none picked means all of them
+   (that is what the "All" chip on the set-up page stands for). An option may also carry
+     allow(s)  the values on offer, given the options listed before it (default: all of `values`)
+     when(s)   whether the option has any effect on what is chosen (default: always)
+     hint(s)   a line of small print under its chips, or null
+   settings(def, saved) turns what was saved into what a generator gets: every value is one that is
+   on offer, and a multi option is always a non-empty list (the whole offer when nothing is picked). */
 var N_OPT = { key: 'round', label: 'Round', values: ['q10', 'q20', 'q30', 't60', 't120', 't180', 'lives3'], labels: ['10 questions', '20 questions', '30 questions', '60-second sprint', '2-minute sprint', '3-minute sprint', '3 lives'], def: 'q10' };
 var MODE_OPT = { key: 'mode', label: 'Answers', values: ['type', 'choice'], labels: ['Type them in', 'Multiple choice'], def: 'type' };
 function pickOpt(key, label, values, def, labels) { return { key: key, label: label, values: values, labels: labels || null, def: def }; }
-function multiOpt(key, label, values, def, labels, any) { return { key: key, label: label, type: 'multi', values: values, labels: labels || null, def: def, any: !!any }; }
-function kindsOpt(list) { return multiOpt('kinds', 'Question types', list.map(function (x) { return x[0]; }), list.map(function (x) { return x[0]; }), list.map(function (x) { return x[1]; })); }
+function multiOpt(key, label, values, labels, extra) {
+  var o = { key: key, label: label, type: 'multi', values: values, labels: labels || null };
+  if (extra) for (var k in extra) if (extra.hasOwnProperty(k)) o[k] = extra[k];
+  return o;
+}
+function kindsOpt(list) { return multiOpt('kinds', 'Question types', list.map(function (x) { return x[0]; }), list.map(function (x) { return x[1]; })); }
 function kind(s) { return pick(s.kinds); }
+function hasAny(list, of) { for (var i = 0; i < list.length; i++) if (of.indexOf(list[i]) >= 0) return true; return false; }
+function hasOther(list, than) { for (var i = 0; i < list.length; i++) if (than.indexOf(list[i]) < 0) return true; return false; }
+/* "Answers" for a drill where some question types are always answered with buttons: the row is
+   left out while only those types are chosen, and says so while they are mixed with typed ones. */
+function modeOpt(buttons, note) {
+  return { key: 'mode', label: 'Answers', values: MODE_OPT.values, labels: MODE_OPT.labels, def: MODE_OPT.def,
+    when: function (s) { return hasOther(s.kinds, buttons); },
+    hint: function (s) { return hasAny(s.kinds, buttons) ? note : null; } };
+}
+function offered(o, s) { return o.allow ? o.allow(s) : o.values; }
+function settings(def, saved) {
+  var s = {};
+  saved = saved || {};
+  def.opts.forEach(function (o) {
+    var vals = offered(o, s), v = saved[o.key];
+    if (o.type === 'multi') {
+      var arr = Array.isArray(v) ? vals.filter(function (x) { return v.indexOf(x) >= 0; }) : [];
+      s[o.key] = arr.length ? arr : vals.slice();
+    } else s[o.key] = vals.indexOf(v) >= 0 ? v : (vals.indexOf(o.def) >= 0 ? o.def : vals[0]);
+  });
+  return s;
+}
 
 var DRILLS = [];
-function drill(id, title, sub, sec, opts, gen) { DRILLS.push({ id: id, title: title, sub: sub, sec: sec, opts: opts, gen: gen }); }
+/* "Answers" is always shown last: it can depend on the question types, and a row that changes
+   must sit below the row whose chip was tapped, or that row would move under the finger. */
+function drill(id, title, sub, sec, opts, gen) {
+  opts = opts.filter(function (o) { return o.key !== 'mode'; }).concat(opts.filter(function (o) { return o.key === 'mode'; }));
+  DRILLS.push({ id: id, title: title, sub: sub, sec: sec, opts: opts, gen: gen });
+}
 
 /* ---------- times tables ---------- */
 drill('mult', 'Times tables', 'Products up to 20 × 20, any table you choose', 'A',
-  [N_OPT, MODE_OPT, pickOpt('max', 'Up to', [12, 15, 20], 20, ['12 × 12', '15 × 15', '20 × 20']), multiOpt('focus', 'Focus on these tables (optional)', range(2, 20), [], null, true)],
+  [N_OPT, MODE_OPT, pickOpt('max', 'Up to', [12, 15, 20], 20, ['12 × 12', '15 × 15', '20 × 20']), multiOpt('focus', 'Tables', range(2, 20), null, { allow: function (s) { return range(2, s.max); } })],
   function (s) {
-    var a = s.focus.length ? pick(s.focus) : rint(2, s.max), b = rint(2, s.max);
-    if (!s.focus.length && a < 6 && b < 6) b = rint(6, s.max);
+    // every table: both factors are free; some tables: one factor is a chosen table, the other runs up to the limit
+    var every = !s.focus.length || s.focus.length >= s.max - 1;
+    var a = every ? rint(2, s.max) : pick(s.focus), b = rint(2, s.max);
+    if (every && a < 6 && b < 6) b = rint(6, s.max);
     if (Math.random() < 0.5) { var t = a; a = b; b = t; }
     var p = a * b;
     return num(a + MUL + b, p, [a * (b + 1), a * (b - 1), (a + 1) * b, (a - 1) * b, p + a, p - b, p + 10, p - 10], a + MUL + b + ' = ' + fmt(p));
@@ -114,7 +155,7 @@ drill('cubes', 'Cubes', 'n³ and ∛', 'B',
 /* ---------- powers ---------- */
 var EXP_RANGE = { 2: [2, 10], 3: [2, 6], 4: [2, 5], 5: [2, 4], 6: [2, 3], 7: [2, 3], 8: [2, 3], 9: [2, 3] };
 drill('powers', 'Powers', '2ⁿ to 9ⁿ, value or exponent', 'C',
-  [N_OPT, MODE_OPT, multiOpt('bases', 'Bases', [2, 3, 4, 5, 6, 7, 8, 9], [2, 3, 4, 5, 6, 7, 8, 9]), pickOpt('dir', 'Ask for', ['val', 'exp', 'both'], 'both', ['the value', 'the exponent', 'both'])],
+  [N_OPT, MODE_OPT, multiOpt('bases', 'Bases', [2, 3, 4, 5, 6, 7, 8, 9]), pickOpt('dir', 'Ask for', ['val', 'exp', 'both'], 'both', ['the value', 'the exponent', 'both'])],
   function (s) {
     var b = pick(s.bases), r = EXP_RANGE[b], e = rint(r[0], r[1]), v = Math.pow(b, e);
     var dir = s.dir === 'both' ? (Math.random() < 0.7 ? 'val' : 'exp') : s.dir;
@@ -125,7 +166,7 @@ drill('powers', 'Powers', '2ⁿ to 9ⁿ, value or exponent', 'C',
 /* ---------- roots ---------- */
 var ROOT_TABLE = [[2, 1.41], [3, 1.73], [5, 2.24], [6, 2.45], [7, 2.65], [8, 2.83], [10, 3.16]];
 drill('roots', 'Roots & estimates', 'Perfect squares, brackets, and √2 √3 √5 to two decimals', 'D',
-  [N_OPT, MODE_OPT, kindsOpt([['perfect', '√ of a perfect square'], ['bracket', 'which integers √k lies between'], ['approx', '√2, √3, √5 … to two decimals']])],
+  [N_OPT, modeOpt(['bracket'], 'The "between which two integers" questions always use buttons.'), kindsOpt([['perfect', '√ of a perfect square'], ['bracket', 'which integers √k lies between'], ['approx', '√2, √3, √5 … to two decimals']])],
   function (s) {
     var k = kind(s);
     if (k === 'perfect') { var n = rint(11, 30); return num('√' + fmt(n * n), n, [n + 1, n - 1, n + 2, n - 2, n + 5], n + '² = ' + fmt(n * n)); }
@@ -141,7 +182,7 @@ drill('roots', 'Roots & estimates', 'Perfect squares, brackets, and √2 √3 �
 /* ---------- fractions / percents / decimals ---------- */
 var FP = [[1, 2, 50, 0.5, '50%', '0.5'], [1, 3, 33.33, 0.3333, '33.3%', '0.333…'], [2, 3, 66.67, 0.6667, '66.7%', '0.667…'], [1, 4, 25, 0.25, '25%', '0.25'], [3, 4, 75, 0.75, '75%', '0.75'], [1, 5, 20, 0.2, '20%', '0.2'], [2, 5, 40, 0.4, '40%', '0.4'], [3, 5, 60, 0.6, '60%', '0.6'], [4, 5, 80, 0.8, '80%', '0.8'], [1, 6, 16.67, 0.1667, '16.7%', '0.167…'], [5, 6, 83.33, 0.8333, '83.3%', '0.833…'], [1, 7, 14.29, 0.1429, '14.3%', '0.143…'], [1, 8, 12.5, 0.125, '12.5%', '0.125'], [3, 8, 37.5, 0.375, '37.5%', '0.375'], [5, 8, 62.5, 0.625, '62.5%', '0.625'], [7, 8, 87.5, 0.875, '87.5%', '0.875'], [1, 9, 11.11, 0.1111, '11.1%', '0.111…'], [1, 10, 10, 0.1, '10%', '0.1'], [1, 12, 8.33, 0.0833, '8.3%', '0.083…'], [1, 16, 6.25, 0.0625, '6.25%', '0.0625'], [1, 20, 5, 0.05, '5%', '0.05'], [1, 25, 4, 0.04, '4%', '0.04'], [3, 20, 15, 0.15, '15%', '0.15'], [7, 20, 35, 0.35, '35%', '0.35'], [9, 20, 45, 0.45, '45%', '0.45'], [1, 40, 2.5, 0.025, '2.5%', '0.025']];
 drill('fracpct', 'Fractions ↔ percents ↔ decimals', 'The equivalents table, every direction', 'E',
-  [N_OPT, MODE_OPT, kindsOpt([['f2p', 'fraction → percent'], ['p2f', 'percent → fraction'], ['f2d', 'fraction → decimal'], ['d2f', 'decimal → fraction']])],
+  [N_OPT, modeOpt(['p2f', 'd2f'], 'Questions answered with a fraction always use buttons.'), kindsOpt([['f2p', 'fraction → percent'], ['p2f', 'percent → fraction'], ['f2d', 'fraction → decimal'], ['d2f', 'decimal → fraction']])],
   function (s) {
     var k = kind(s), row = pick(FP), fr = row[0] + '/' + row[1], exp = fr + ' = ' + row[5] + ' = ' + row[4];
     if (k === 'f2p') return num(fr + ' as a percent', row[2], FP.map(function (x) { return x[2]; }), exp, { unit: '%', tol: 0.05 });
@@ -154,7 +195,7 @@ drill('fracpct', 'Fractions ↔ percents ↔ decimals', 'The equivalents table, 
 /* ---------- primes 1–100 ---------- */
 var ODD_COMPOSITES = [9, 21, 27, 33, 39, 49, 51, 57, 63, 69, 77, 81, 87, 91, 93, 99];
 drill('primes', 'Primes 1–100', 'Spot the prime, count primes in a range, next prime up or down', 'B',
-  [N_OPT, MODE_OPT, kindsOpt([['which', 'which one is prime'], ['isprime', 'is it prime? (yes / no)'], ['count', 'how many primes in a range'], ['next', 'next or previous prime']])],
+  [N_OPT, modeOpt(['which', 'isprime'], 'Which-one and yes / no questions always use buttons.'), kindsOpt([['which', 'which one is prime'], ['isprime', 'is it prime? (yes / no)'], ['count', 'how many primes in a range'], ['next', 'next or previous prime']])],
   function (s) {
     var k = kind(s);
     if (k === 'isprime') {
@@ -183,7 +224,7 @@ drill('primes', 'Primes 1–100', 'Spot the prime, count primes in a range, next
 var RULES = { 3: 'digit sum is a multiple of 3', 4: 'last two digits form a multiple of 4', 6: 'even and digit sum is a multiple of 3', 8: 'last three digits form a multiple of 8', 9: 'digit sum is a multiple of 9', 11: 'alternating digit sum is a multiple of 11' };
 function digitSum(n) { return String(n).split('').reduce(function (a, c) { return a + Number(c); }, 0); }
 drill('divis', 'Divisibility', 'Rules for 3, 4, 6, 8, 9 and 11', 'A',
-  [N_OPT, MODE_OPT, multiOpt('divs', 'Divisors', [3, 4, 6, 8, 9, 11], [3, 4, 6, 8, 9, 11]), kindsOpt([['which', 'which number is divisible by d'], ['yesno', 'is it divisible? (yes / no)'], ['rem', 'remainder by 3 or 9 from the digit sum'], ['digit', 'the missing last digit']])],
+  [N_OPT, modeOpt(['which', 'yesno'], 'Which-number and yes / no questions always use buttons.'), multiOpt('divs', 'Divisors', [3, 4, 6, 8, 9, 11]), kindsOpt([['which', 'which number is divisible by d'], ['yesno', 'is it divisible? (yes / no)'], ['rem', 'the remainder, from the rule'], ['digit', 'the missing last digit']])],
   function (s) {
     var k = kind(s), d, n;
     if (k === 'yesno') {
@@ -199,22 +240,29 @@ drill('divis', 'Divisibility', 'Rules for 3, 4, 6, 8, 9 and 11', 'A',
       var detail = (d === 3 || d === 9 || d === 6) ? ' Digit sum of ' + fmt(yes) + ' is ' + digitSum(yes) + '.' : '';
       return mc('Which is divisible by ' + d + '?', yes, nos, fmt(yes) + ' = ' + d + MUL + fmt(yes / d) + '. Rule: ' + RULES[d] + '.' + detail, { big: true });
     }
-    if (k === 'rem') {
-      d = pick(s.divs.filter(function (x) { return x === 3 || x === 9; }).concat([9]));
-      n = rint(1000, 99999);
-      var ds = digitSum(n), r = n % d;
-      return num('Remainder when ' + fmt(n) + ' is divided by ' + d, r, range(0, d - 1), 'Digit sum ' + ds + '; ' + ds + ' mod ' + d + ' = ' + r + ', and a number and its digit sum leave the same remainder by 3 and by 9.');
+    if (k === 'rem') { // every divisor has its own shortcut to the remainder
+      d = pick(s.divs); n = rint(1000, 99999);
+      var r = n % d, str = String(n), why;
+      if (d === 3 || d === 9) why = 'Digit sum ' + digitSum(n) + ', which leaves ' + r + ' when divided by ' + d + '. A number and its digit sum leave the same remainder by 3 and by 9.';
+      else if (d === 4 || d === 8) { var tail = str.slice(d === 4 ? -2 : -3); why = 'Only the last ' + (d === 4 ? 'two' : 'three') + ' digits matter, because ' + (d === 4 ? '100' : '1,000') + ' is a multiple of ' + d + ': ' + tail + ' = ' + d + MUL + Math.floor(Number(tail) / d) + ' + ' + r + '.'; }
+      else if (d === 6) { var r3 = n % 3; why = 'Digit sum ' + digitSum(n) + ' leaves ' + r3 + ' by 3, so by 6 the remainder is ' + r3 + ' or ' + (r3 + 3) + '. The number is ' + (n % 2 ? 'odd' : 'even') + ', so it is ' + r + '.'; }
+      else {
+        var alt = 0, expr = '';
+        for (var i = str.length - 1, sg = 1; i >= 0; i--, sg = -sg) { alt += sg * Number(str.charAt(i)); expr += (expr ? (sg > 0 ? ' + ' : ' − ') : '') + str.charAt(i); }
+        why = 'Alternating digit sum, starting from the units digit: ' + expr + ' = ' + fmt(alt) + '. ' + (alt === r ? 'That is the remainder by 11.' : fmt(alt) + ' is ' + r + ' more than ' + fmt(alt - r) + ', a multiple of 11.');
+      }
+      return num('Remainder when ' + fmt(n) + ' is divided by ' + d, r, range(0, d - 1), why);
     }
-    d = pick(s.divs.filter(function (x) { return x !== 11; }).concat([3]));
-    var base = rint(100, 9999) * 10, x;
-    for (x = 0; x <= 9; x++) if ((base + x) % d === 0) break;
+    d = pick(s.divs);
+    var base, x; // ten numbers in a row always hold a multiple of d, except sometimes for 11
+    do { base = rint(100, 9999) * 10; for (x = 0; x <= 9; x++) if ((base + x) % d === 0) break; } while (x > 9);
     var shown = fmt(base).slice(0, -1) + '_';
     return num('What is the smallest digit that makes ' + shown + ' divisible by ' + d + '?', x, range(0, 9), fmt(base + x) + ' = ' + d + MUL + fmt((base + x) / d) + '. Rule: ' + RULES[d] + '.');
   });
 
 /* ---------- units digit ---------- */
 drill('units', 'Units digit', 'Last digit of bⁿ from the cycle', 'C',
-  [N_OPT, MODE_OPT, multiOpt('bases', 'Bases', [2, 3, 4, 7, 8, 9, 12, 13, 17, 18, 22, 23, 27], [2, 3, 4, 7, 8, 9, 12, 13, 17, 18, 22, 23, 27])],
+  [N_OPT, MODE_OPT, multiOpt('bases', 'Bases', [2, 3, 4, 7, 8, 9, 12, 13, 17, 18, 22, 23, 27])],
   function (s) {
     var b = pick(s.bases), n = rint(5, 60), last = b % 10;
     var cyc = [], x = last; do { cyc.push(x); x = (x * last) % 10; } while (x !== cyc[0]);
@@ -224,6 +272,11 @@ drill('units', 'Units digit', 'Last digit of bⁿ from the cycle', 'C',
   });
 
 /* ---------- remainders ---------- */
+/* Remainders of b¹, b², b³, … by m. Only bases whose remainders repeat from the very first one, in a
+   cycle of six or fewer, are asked, so the cycle can be found in the head whatever the divisor. */
+function powCycle(b, m) { var cyc = [], cur = b % m, seen = {}; while (!seen[cur]) { seen[cur] = true; cyc.push(cur); cur = (cur * b) % m; } return cur === cyc[0] ? cyc : null; }
+var POW_BASES = {};
+range(3, 25).forEach(function (m) { POW_BASES[m] = range(2, Math.max(9, m + 1)).filter(function (b) { var c = b % m ? powCycle(b, m) : null; return !!c && c.length <= 6; }); });
 drill('remainders', 'Remainders', 'N ÷ d, and remainders of big powers', 'B',
   [N_OPT, MODE_OPT, kindsOpt([['basic', 'N ÷ d'], ['power', 'bⁿ ÷ d']]), pickOpt('maxd', 'Largest divisor', [9, 12, 25], 12)],
   function (s) {
@@ -231,9 +284,7 @@ drill('remainders', 'Remainders', 'N ÷ d, and remainders of big powers', 'B',
       var d = rint(3, s.maxd), N = rint(20, 400), r = N % d;
       return num('Remainder when ' + N + ' is divided by ' + d, r, range(0, d - 1), N + ' = ' + d + MUL + Math.floor(N / d) + ' + ' + r);
     }
-    var b = rint(2, 9), e = rint(5, 40), m = rint(3, 9), cyc = [], cur = b % m, seen = {};
-    while (!seen[cur]) { seen[cur] = true; cyc.push(cur); cur = (cur * b) % m; }
-    var ans = modpow(b, e, m);
+    var m = rint(3, s.maxd), b = pick(POW_BASES[m]), e = rint(5, 40), cyc = powCycle(b, m), ans = modpow(b, e, m);
     return num('Remainder when ' + b + sup(e) + ' is divided by ' + m, ans, range(0, m - 1), 'Remainders of ' + b + '¹, ' + b + '², ' + b + '³, … mod ' + m + ' go ' + cyc.join(', ') + (cyc.length > 1 ? ', then repeat (period ' + cyc.length + '). ' + e + ' mod ' + cyc.length + ' = ' + (e % cyc.length) : ' forever') + ARR + ans + '.');
   });
 
@@ -342,9 +393,9 @@ drill('compare', 'Compare fractions', 'Pick the largest or smallest', 'E',
 
 /* ---------- exponent rules ---------- */
 drill('exprules', 'Exponent rules', 'Combine, divide and stack powers — answer with the exponent', 'C',
-  [N_OPT, MODE_OPT],
-  function () {
-    var a = rint(2, 9), b = rint(2, 9), base = pick(['x', 'x', '2', '3', 'y']), mode = rint(0, 4), q, ans, cands, exp;
+  [N_OPT, MODE_OPT, kindsOpt([['mul', 'multiply: add the exponents'], ['div', 'divide: subtract them'], ['pow', 'power of a power'], ['root', 'square root'], ['three', 'three copies multiplied']])],
+  function (s) {
+    var a = rint(2, 9), b = rint(2, 9), base = pick(['x', 'x', '2', '3', 'y']), mode = ['mul', 'div', 'pow', 'root', 'three'].indexOf(kind(s)), q, ans, cands, exp;
     if (mode === 0) { q = base + sup(a) + ' · ' + base + sup(b) + ' = ' + base + '^?'; ans = a + b; cands = [a * b, Math.abs(a - b), a + b + 1]; exp = 'Same base, multiply → add exponents: ' + a + ' + ' + b + ' = ' + (a + b); }
     else if (mode === 1) { if (a <= b) a = b + rint(1, 3); q = base + sup(a) + ' ÷ ' + base + sup(b) + ' = ' + base + '^?'; ans = a - b; cands = [a + b, a * b, a - b + 1]; exp = 'Same base, divide → subtract exponents: ' + a + ' − ' + b + ' = ' + (a - b); }
     else if (mode === 2) { q = '(' + base + sup(a) + ')' + sup(b) + ' = ' + base + '^?'; ans = a * b; cands = [a + b, Math.pow(a, b), a * b + 1]; exp = 'Power of a power → multiply exponents: ' + a + MUL + b + ' = ' + (a * b); }
@@ -413,13 +464,17 @@ drill('ratework', 'Rates & work', 'D = RT, average speed, combined work, catch-u
 function sortedCopy(a) { return a.slice().sort(function (x, y) { return x - y; }); }
 function medianOf(a) { var s = sortedCopy(a), n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; }
 drill('stats', 'Mean, median & more', 'Means, medians, ranges, missing values, weighted averages', 'H',
-  [N_OPT, MODE_OPT, kindsOpt([['mean', 'mean'], ['median', 'median'], ['range', 'range'], ['missing', 'missing value from the mean'], ['sum', 'sum from the mean'], ['weighted', 'weighted average'], ['consec', 'mean of consecutive integers']]), pickOpt('size', 'List length', ['short', 'long'], 'short', ['5–6 numbers', '7–9 numbers'])],
+  [N_OPT, MODE_OPT, kindsOpt([['mean', 'mean'], ['median', 'median'], ['range', 'range'], ['missing', 'missing value from the mean'], ['sum', 'sum from the mean'], ['weighted', 'weighted average'], ['consec', 'mean of consecutive integers']]), { key: 'size', label: 'List length', values: ['short', 'long'], labels: ['5–6 numbers', '7–9 numbers'], def: 'short', when: function (s) { return hasAny(s.kinds, ['mean', 'median', 'range', 'missing']); } }],
   function (s) {
     var k = kind(s), n, i;
     if (k === 'missing') {
-      n = rint(4, 6); var mean = rint(10, 30), total = mean * n, known = [], sum = 0;
-      for (i = 0; i < n - 1; i++) { var v = rint(mean - 8, mean + 8); known.push(v); sum += v; }
-      var missing = total - sum; if (missing < 0) { missing += 20 * (n - 1); known = known.map(function (x) { return x - 20; }); sum -= 20 * (n - 1); }
+      var mean, total, known, sum, missing, tries = 0;
+      n = s.size === 'long' ? rint(7, 9) : rint(5, 6);
+      do { // the missing value is a positive number of the same size as the others
+        mean = rint(10, 30); total = mean * n; known = []; sum = 0;
+        for (i = 0; i < n - 1; i++) { var v = rint(Math.max(1, mean - 8), mean + 8); known.push(v); sum += v; }
+        missing = total - sum;
+      } while ((missing < 1 || missing > mean + 25) && tries++ < 300);
       return num(n + ' numbers have mean ' + mean + '. ' + (n - 1) + ' of them are ' + known.join(', ') + '. What is the other one?', missing, [mean, missing + mean, Math.abs(missing - mean), missing + n], 'Total = ' + mean + MUL + n + ' = ' + total + '; known sum ' + sum + '; missing = ' + total + ' − ' + sum + ' = ' + missing);
     }
     if (k === 'sum') { n = rint(4, 12); var m2 = pick([12, 15, 18, 20, 24, 25, 30, 36, 40, 45]); return num('The average of ' + n + ' numbers is ' + m2 + '. What is their sum?', n * m2, [n + m2, m2, n * m2 + n, n * m2 - m2], 'sum = mean × count = ' + m2 + MUL + n + ' = ' + fmt(n * m2)); }
@@ -603,7 +658,7 @@ grid('grid-primes', 'Prime grid', 'Tap every prime in a block of 50 numbers', 'B
     return { q: 'Tap every prime from ' + lo + ' to ' + hi + '.', cols: 10, mode: 'select', cells: g.cells, targets: g.targets, exp: 'Primes: ' + PRIMES.filter(function (p) { return p >= lo && p <= hi; }).join(', ') + '.' };
   });
 grid('grid-mult', 'Multiples grid', 'Tap every multiple of k — use the divisibility rules', 'A',
-  [pickOpt('k', 'Multiples of', ['any', 3, 4, 6, 7, 8, 9, 11, 12, 13], 'any'), pickOpt('block', 'Numbers', ['1-50', '51-100', 'high'], '1-50', ['1–50', '51–100', 'a random block above 100'])],
+  [pickOpt('k', 'Multiples of', ['any', 3, 4, 6, 7, 8, 9, 11, 12, 13], 'any', ['Any', '3', '4', '6', '7', '8', '9', '11', '12', '13']), pickOpt('block', 'Numbers', ['1-50', '51-100', 'high'], '1-50', ['1–50', '51–100', 'a random block above 100'])],
   function (s) {
     var k = s.k === 'any' ? pick([3, 4, 6, 7, 8, 9, 11, 12, 13]) : Number(s.k);
     var lo = s.block === '1-50' ? 1 : s.block === '51-100' ? 51 : 50 * rint(2, 19) + 1, hi = lo + 49, g = selectGrid(lo, hi, function (v) { return v % k === 0; });
@@ -620,5 +675,5 @@ grid('grid-times', 'Times-table grid', 'Fill in a block of the multiplication ta
 
 window.DRILLS = DRILLS;
 window.GRIDS = GRIDS;
-window.DRILL_UTIL = { num: num, mc: mc, toChoice: toChoice, display: display, fmt: fmt };
+window.DRILL_UTIL = { num: num, mc: mc, toChoice: toChoice, display: display, fmt: fmt, settings: settings, offered: offered };
 })();

@@ -82,20 +82,43 @@ function toItem(set, q) {
 }
 function bar(frac) { return h('div.bar', h('i', { style: 'width:' + Math.round(Math.max(0, Math.min(1, frac)) * 100) + '%' })); }
 
-/* ---------- drill settings ---------- */
-function settingsFor(def) {
-  var saved = P.bucket('dopts')[def.id] || {}, s = {};
-  def.opts.forEach(function (o) {
-    var v = saved[o.key];
-    if (o.type === 'multi') {
-      var arr = Array.isArray(v) ? v.filter(function (x) { return o.values.indexOf(x) >= 0; }) : o.def.slice();
-      if (!arr.length && !o.any) arr = o.def.slice();
-      s[o.key] = arr;
-    } else s[o.key] = o.values.indexOf(v) >= 0 ? v : o.def;
-  });
-  return s;
+/* ---------- drill settings ----------
+   Only what the player picked is saved; DRILL_UTIL.settings turns that into complete settings (see
+   drills.js). A multi-choice row reads like a filter: a chip is lit when it has been picked, and a
+   tap picks it or drops it again. "All" is lit while nothing is picked (so the first tap means
+   "only this one") and again when every chip is; tapping "All" clears the picks. */
+function settingsFor(def) { return U.settings(def, P.bucket('dopts')[def.id]); }
+function picked(def, o, s) { // the chips of a multi-choice row that were picked and are on offer
+  var sv = P.bucket('dopts')[def.id], v = sv && typeof sv === 'object' ? sv[o.key] : null;
+  return Array.isArray(v) ? U.offered(o, s).filter(function (x) { return v.indexOf(x) >= 0; }) : [];
 }
-function saveSetting(def, key, val) { var b = P.bucket('dopts'); if (!b[def.id]) b[def.id] = {}; b[def.id][key] = val; save(); }
+function saveSetting(def, key, val) { var b = P.bucket('dopts'); if (!b[def.id] || typeof b[def.id] !== 'object') b[def.id] = {}; b[def.id][key] = val; save(); }
+/* Multi-choice rows used to start with every chip lit, and a tap switched one off. Whatever was
+   saved under that rule is dropped once, so that those rows start again from "All". The tables of
+   the times-table drill were picked by tapping even then, so they are kept. */
+if (store.optsRule !== 2) {
+  (function () {
+    var b = P.bucket('dopts');
+    DR.concat(GR).forEach(function (d) {
+      var sv = b[d.id];
+      if (sv && typeof sv === 'object') d.opts.forEach(function (o) { if (o.type === 'multi' && !(d.id === 'mult' && o.key === 'focus')) delete sv[o.key]; });
+    });
+    store.optsRule = 2; save();
+  })();
+}
+function press(el, on) { el.classList.toggle('on', !!on); el.setAttribute('aria-pressed', on ? 'true' : 'false'); }
+/* A row of chips where exactly one is on. It repaints in place, so the page stays where it is. */
+function choiceRow(label, opts, get, set) {
+  var chips = h('div.chips'), btns = [];
+  function paint() { var cur = get(); btns.forEach(function (b) { press(b.el, b.val === cur); }); }
+  opts.forEach(function (op) {
+    var el = h('button.chip', { type: 'button' }, op[1]);
+    el.addEventListener('click', function () { set(op[0]); paint(); });
+    btns.push({ el: el, val: op[0] }); chips.appendChild(el);
+  });
+  paint();
+  return h('div.optrow', [h('div.lab', label), chips]);
+}
 function recLine(rec, id) {
   var parts = [];
   if (rec) parts.push(h('span', [P.stars(rec.stars), ' best ' + rec.best + '/' + rec.total + ' \u00b7 ' + rec.plays + ' play' + (rec.plays === 1 ? '' : 's')]));
@@ -107,37 +130,39 @@ function recLine(rec, id) {
   return parts.length ? h('div.sub', parts) : h('div.sub', 'Not played yet');
 }
 function settingsPage(def, playHref, note) {
-  var s = settingsFor(def);
+  var s = settingsFor(def), paints = [];
+  function repaint() { s = settingsFor(def); for (var i = 0; i < paints.length; i++) paints[i](); } // one change can show, hide or narrow another row
   var pg = h('div.pg.pg-prac', [h('div.crumb', [h('a', { href: '#/practice' }, 'Practice')]), h('h1', def.title), h('p.intro', def.sub), recLine(roundRec('drills', def.id), def.id)]);
   if (note) pg.appendChild(h('div.settings-note', note));
   def.opts.forEach(function (o) {
-    var row = h('div.optrow', [h('div.lab', o.label)]), chips = h('div.chips'), btns = [];
-    function paint() {
-      btns.forEach(function (b) { var v = b.val; var on = v === null ? !s[o.key].length : (o.type === 'multi' ? s[o.key].indexOf(v) >= 0 : s[o.key] === v); b.el.classList.toggle('on', on); });
+    var multi = o.type === 'multi', chips = h('div.chips'), hint = h('div.opthint.hidden'), row = h('div.optrow', { data: { opt: o.key } }, [h('div.lab', o.label), chips, hint]), btns = [], allEl = null;
+    function chip(label, cls, pick) {
+      var el = h('button.chip' + cls, { type: 'button' }, label);
+      el.addEventListener('click', function () { pick(); repaint(); });
+      chips.appendChild(el); return el;
     }
+    if (multi) allEl = chip('All', '.all', function () { saveSetting(def, o.key, []); });
     o.values.forEach(function (v, i) {
       var lab = o.labels ? o.labels[i] : String(v);
-      var el = h('button.chip' + (typeof v === 'number' && !o.labels ? '.num' : ''), { type: 'button' }, lab);
-      el.addEventListener('click', function () {
-        if (o.type === 'multi') { var arr = s[o.key].slice(), ix = arr.indexOf(v); if (ix >= 0) arr.splice(ix, 1); else arr.push(v); if (!arr.length && !o.any) return; arr.sort(function (a, b) { return o.values.indexOf(a) - o.values.indexOf(b); }); s[o.key] = arr; saveSetting(def, o.key, arr); }
-        else { s[o.key] = v; saveSetting(def, o.key, v); }
-        paint();
+      var el = chip(lab, /^\d+$/.test(lab) ? '.num' : '', function () {
+        if (!multi) { saveSetting(def, o.key, v); return; }
+        var cur = picked(def, o, s), ix = cur.indexOf(v);
+        if (ix >= 0) cur.splice(ix, 1); else cur.push(v);
+        cur.sort(function (a, b) { return o.values.indexOf(a) - o.values.indexOf(b); });
+        saveSetting(def, o.key, cur);
       });
-      btns.push({ el: el, val: v }); chips.appendChild(el);
+      btns.push({ el: el, val: v });
     });
-    if (o.type === 'multi' && o.any) {
-      var anyEl = h('button.chip', { type: 'button' }, 'Any');
-      anyEl.addEventListener('click', function () { s[o.key] = []; saveSetting(def, o.key, []); paint(); });
-      btns.push({ el: anyEl, val: null }); chips.appendChild(anyEl);
-    }
-    if (o.type === 'multi' && !o.any && o.values.length > 4) {
-      var allEl = h('button.chip', { type: 'button' }, 'All');
-      allEl.addEventListener('click', function () { s[o.key] = o.values.slice(); saveSetting(def, o.key, s[o.key]); paint(); });
-      btns.push({ el: allEl, val: undefined }); chips.appendChild(allEl);
-    }
-    paint();
-    row.appendChild(chips); pg.appendChild(row);
+    paints.push(function () {
+      var vals = U.offered(o, s), pk = multi ? picked(def, o, s) : null, t = o.hint ? o.hint(s) : null;
+      row.classList.toggle('hidden', !!(o.when && !o.when(s)));
+      if (allEl) press(allEl, !pk.length || pk.length === vals.length);
+      btns.forEach(function (b) { b.el.classList.toggle('hidden', vals.indexOf(b.val) < 0); press(b.el, multi ? pk.indexOf(b.val) >= 0 : s[o.key] === b.val); });
+      hint.textContent = t || ''; hint.classList.toggle('hidden', !t);
+    });
+    pg.appendChild(row);
   });
+  repaint();
   pg.appendChild(h('div.fsec', 'Keypad & feel'));
   pg.appendChild(X.prefsBlock());
   pg.appendChild(h('div.startbar', h('a.btn.primary.block', { href: playHref }, 'Start')));
@@ -227,8 +252,10 @@ function dailyLine() { var d = dailyStats(); return h('div.daily', 'Today: ' + d
 X.hooks.answered = bumpDaily;
 
 /* ---------- must-knows: hub ---------- */
+var MUST_ROUNDS = ['q12', 'q24', 't60', 't120', 'lives3'];
+function mustRound() { return MUST_ROUNDS.indexOf(store.mustRound) >= 0 ? store.mustRound : 'q12'; }
 P.route(/^#\/must$/, function () {
-  var all = stats(MK.items), weak = MK.items.filter(isWeak).length, typed = store.mustTyped !== false;
+  var all = stats(MK.items), weak = MK.items.filter(isWeak).length;
   var pg = h('div.pg.pg-must', [
     h('h1', 'Must-knows'),
     h('p.intro', MK.items.length + ' facts, rules and tables to have cold on test day — pulled from the reference pages. Tap a group to browse, or test yourself with cards (self-graded) or a quiz. Weak items come back first.'),
@@ -239,13 +266,8 @@ P.route(/^#\/must$/, function () {
       h('a.btn', { href: '#/must/quiz/all' }, 'Random quiz'),
       h('a.btn', { href: '#/must/cards/all' }, 'Random cards')
     ]),
-    h('div.optrow', [h('div.lab', 'Number answers in quizzes'), h('div.chips', [
-      h('button.chip' + (typed ? '.on' : ''), { type: 'button', on: { click: function () { store.mustTyped = true; save(); P.render(); } } }, 'Type them in'),
-      h('button.chip' + (!typed ? '.on' : ''), { type: 'button', on: { click: function () { store.mustTyped = false; save(); P.render(); } } }, 'Multiple choice')
-    ])]),
-    h('div.optrow', [h('div.lab', 'Quiz round'), h('div.chips', ['q12', 'q24', 't60', 't120', 'lives3'].map(function (m) {
-      return h('button.chip' + ((store.mustRound || 'q12') === m ? '.on' : ''), { type: 'button', on: { click: function () { store.mustRound = m; save(); P.render(); } } }, modeLabel(m));
-    }))]),
+    choiceRow('Number answers in quizzes', [[true, 'Type them in'], [false, 'Multiple choice']], function () { return store.mustTyped !== false; }, function (v) { store.mustTyped = v; save(); }),
+    choiceRow('Quiz round', MUST_ROUNDS.map(function (m) { return [m, modeLabel(m)]; }), mustRound, function (v) { store.mustRound = v; save(); }),
     dailyLine()
   ]);
   var realm = '';
@@ -303,7 +325,7 @@ P.route(/^#\/must\/cards\/([A-Za-z]+)$/, function (scope) {
 /* ---------- must-knows: quiz ---------- */
 P.route(/^#\/must\/quiz\/([A-Za-z]+)$/, function (scope) {
   var pool = scopeItems(scope); if (!pool.length) return false;
-  var mode = store.mustRound || 'q12', pm = parseMode(mode), items = [], more = null;
+  var mode = mustRound(), pm = parseMode(mode), items = [], more = null;
   if (!pm.limit) items = shuffle(weakFirst(pool).slice(0, pm.n).map(mustQuizItem));
   else { var queue = []; more = function () { if (!queue.length) queue = weakFirst(pool); return mustQuizItem(queue.shift()); }; }
   X.round({
@@ -325,7 +347,7 @@ var AREA = { A: 'Numbers', B: 'Numbers', C: 'Numbers', D: 'Numbers', E: 'Numbers
 var AREA_ORDER = ['Numbers', 'Algebra & functions', 'Statistics, sets & counting', 'Word problems & rates'];
 function setLastPlay(href, title) { store.lastPlay = { href: href, title: title }; save(); }
 function setOpts() { var o = store.setopts || {}; return { fb: o.fb === 'end' ? 'end' : 'each', timer: o.timer === 'pace' || o.timer === 'strict' ? o.timer : 'off' }; }
-function saveSetOpt(k, v) { var o = store.setopts || {}; o[k] = v; store.setopts = o; save(); P.render(); }
+function saveSetOpt(k, v) { var o = store.setopts || {}; o[k] = v; store.setopts = o; save(); }
 function setPlayOpts() { var o = setOpts(); return { deferred: o.fb === 'end', pace: o.timer === 'off' ? 0 : (P.ext.paceSeconds || 120), strict: o.timer === 'strict' }; }
 P.route(/^#\/practice$/, function () {
   var ts = totalStars(), missedIds = Object.keys(P.bucket('missed'));
@@ -353,17 +375,9 @@ P.route(/^#\/practice$/, function () {
   var g2 = h('div.tiles');
   GR.forEach(function (d) { g2.appendChild(h('a.tile', { href: '#/practice/grid/' + d.id }, [h('b', d.title), h('div.sub', d.sub), recLine(roundRec('drills', d.id))])); });
   pg.appendChild(g2);
-  var so = setOpts();
   pg.appendChild(h('div.fsec', 'Question sets'));
-  pg.appendChild(h('div.optrow', [h('div.lab', 'Feedback'), h('div.chips', [
-    h('button.chip' + (so.fb === 'each' ? '.on' : ''), { type: 'button', on: { click: function () { saveSetOpt('fb', 'each'); } } }, 'After each question'),
-    h('button.chip' + (so.fb === 'end' ? '.on' : ''), { type: 'button', on: { click: function () { saveSetOpt('fb', 'end'); } } }, 'At the end (exam mode)')
-  ])]));
-  pg.appendChild(h('div.optrow', [h('div.lab', 'Timer \u00b7 2:00 per question'), h('div.chips', [
-    h('button.chip' + (so.timer === 'off' ? '.on' : ''), { type: 'button', on: { click: function () { saveSetOpt('timer', 'off'); } } }, 'Off'),
-    h('button.chip' + (so.timer === 'pace' ? '.on' : ''), { type: 'button', on: { click: function () { saveSetOpt('timer', 'pace'); } } }, 'Show the clock'),
-    h('button.chip' + (so.timer === 'strict' ? '.on' : ''), { type: 'button', on: { click: function () { saveSetOpt('timer', 'strict'); } } }, 'Strict \u2014 moves on at 2:00')
-  ])]));
+  pg.appendChild(choiceRow('Feedback', [['each', 'After each question'], ['end', 'At the end (exam mode)']], function () { return setOpts().fb; }, function (v) { saveSetOpt('fb', v); }));
+  pg.appendChild(choiceRow('Timer \u00b7 2:00 per question', [['off', 'Off'], ['pace', 'Show the clock'], ['strict', 'Strict \u2014 moves on at 2:00']], function () { return setOpts().timer; }, function (v) { saveSetOpt('timer', v); }));
   ['ps', 'ds', 'cr', 'rc'].forEach(function (kind) {
     var sets = SETS.filter(function (s) { return s.kind === kind; });
     if (!sets.length) return;
@@ -436,6 +450,7 @@ P.route(/^#\/practice\/missed$/, function () {
 }, { parent: toHub });
 
 /* ---------- hooks used by the core app ---------- */
+P.ext.settingsFor = function (id) { var d = drillById(id) || gridById(id); return d ? settingsFor(d) : null; }; // what a round started now would be given (used by the checks)
 var questionCount = 0; SETS.forEach(function (s) { questionCount += s.questions.length; });
 P.ext.counts = function () { return { must: MK.items.length, questions: questionCount, drills: DR.length + GR.length }; };
 P.ext.homeMust = function () { var s = stats(MK.items), w = MK.items.filter(isWeak).length; return s.known + ' of ' + s.n + ' known' + (w ? ' · ' + w + ' weak' : '') + ' · cards & quizzes'; };
